@@ -30,7 +30,7 @@ def write_tags(path, artist, title, overwrite=False):
     for field, value in (("artist", artist), ("title", title)):
         if not value:
             continue
-        cur = (f.get(field) or [""])[0]
+        cur = str((f.get(field) or [""])[0] or "")
         if overwrite or not cur.strip():
             if cur != value:
                 f[field] = value
@@ -56,8 +56,8 @@ def tag_library(lib, playlist=None, overwrite=False, apply=False, progress=None,
             continue
         if f is None:
             continue
-        cur_a = (f.get("artist") or [""])[0].strip() if f.tags is not None else ""
-        cur_t = (f.get("title") or [""])[0].strip() if f.tags is not None else ""
+        cur_a = str((f.get("artist") or [""])[0] or "").strip() if f.tags is not None else ""
+        cur_t = str((f.get("title") or [""])[0] or "").strip() if f.tags is not None else ""
         fields = []
         if r["artist"] and (not cur_a or (overwrite and norm(cur_a) != norm(r["artist"]))):
             fields.append("artist")
