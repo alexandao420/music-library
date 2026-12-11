@@ -52,7 +52,12 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.q = queue.Queue()
         self.busy = False
         self.theme_name = self.lib.get_setting("theme", "dark")
-        self.p = theme.apply(self, self.theme_name)
+        try:
+            self.font_size = int(self.lib.get_setting("font_size", str(theme.DEFAULT_FONT_SIZE)))
+        except ValueError:
+            self.font_size = theme.DEFAULT_FONT_SIZE
+        self.font_size_var = tk.IntVar(value=self.font_size)
+        self.p = theme.apply(self, self.theme_name, font_size=self.font_size)
         self._shown = []             # the songs the list has, all of them, in its order
         self._playing_iid = None
         self._dragging = False
@@ -327,6 +332,11 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
                           command=self._show_view)
         m.add_separator()
         m.add_command(label="Switch dark / light theme", command=self.toggle_theme)
+        size_menu = self._new_menu()
+        for label, sz in theme.FONT_SIZES:
+            size_menu.add_radiobutton(label=label, variable=self.font_size_var, value=sz,
+                                      command=lambda s=sz: self._set_font_size(s))
+        m.add_cascade(label="Text size", menu=size_menu)
         m.add_separator()
         m.add_checkbutton(label="Show what I'm playing on Discord", variable=self.presence_on,
                           command=self._toggle_presence)
@@ -413,11 +423,12 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         theme.style_listbox(lb, self.p)
         return lb
 
-    def toggle_theme(self):
-        self.theme_name = "light" if self.theme_name == "dark" else "dark"
-        self.lib.set_setting("theme", self.theme_name)
-        self.p = theme.apply(self, self.theme_name)
+    def _apply_appearance(self):
+        self.p = theme.apply(self, self.theme_name, font_size=self.font_size)
         self._tree_tags()
+        if hasattr(self.tree, "_row_h"):
+            self.tree._row_h = None
+            self.tree._layout_later()
         self.pl_page.restyle()
         self.artists_page.restyle()
         self.albums_page.restyle()
@@ -430,8 +441,23 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self._preview_blank.put(self.p["surface2"], to=(0, 0, PREVIEW, PREVIEW))
         self.preview.master.configure(bg=self.p["surface"], highlightbackground=self.p["border"])
         self.preview.configure(bg=self.p["surface"])
-        theme.style_listbox(self.queue_list, self.p)
+        for lb_name in ("queue_list", "history_list", "pl_list"):
+            lb = getattr(self, lb_name, None)
+            if lb is not None:
+                theme.style_listbox(lb, self.p)
         self._actions_canvas.configure(bg=self.p["bg"])
+
+    def _set_font_size(self, size):
+        self.font_size = int(size)
+        self.font_size_var.set(self.font_size)
+        self.lib.set_setting("font_size", str(self.font_size))
+        self._apply_appearance()
+        self.status.set(f"Text size: {self.font_size} pt")
+
+    def toggle_theme(self):
+        self.theme_name = "light" if self.theme_name == "dark" else "dark"
+        self.lib.set_setting("theme", self.theme_name)
+        self._apply_appearance()
         self.status.set(f"{self.theme_name.capitalize()} theme")
 
     def _scrolled(self, parent):

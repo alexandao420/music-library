@@ -4,19 +4,25 @@ import os
 from tkinter import ttk
 
 PALETTES = {
-    "dark": dict(bg="#121212", surface="#1c1c1c", surface2="#262626", fg="#ececec", fg2="#9a9a9a",
-                 accent="#338ced", accent_fg="#ffffff", select="#25456e", stripe="#171717", border="#333333",
+    "dark": dict(bg="#121212", surface="#1c1c1c", surface2="#262626", fg="#f2f2f2", fg2="#b5b5b5",
+                 accent="#338ced", accent_fg="#ffffff", select="#25456e", stripe="#181818", border="#333333",
                  playing="#1d3a5c", field="#1c1c1c"),
-    "light": dict(bg="#f3f3f3", surface="#ffffff", surface2="#e6e6e6", fg="#191919", fg2="#666666",
+    "light": dict(bg="#f3f3f3", surface="#ffffff", surface2="#e6e6e6", fg="#141414", fg2="#4f4f4f",
                   accent="#257de0", accent_fg="#ffffff", select="#cfe3fb", stripe="#f8f8f8", border="#d0d0d0",
                   playing="#dcebfc", field="#ffffff"),
 }
-FONT = ("Segoe UI", 10)
-FONT_BOLD = ("Segoe UI", 10, "bold")
+DEFAULT_FONT_SIZE = 12
+FONT_SIZES = (("Normal (10 pt)", 10), ("Comfortable (12 pt)", 12), ("Large (14 pt)", 14))
+FONT = ("Segoe UI", DEFAULT_FONT_SIZE)
+FONT_BOLD = ("Segoe UI", DEFAULT_FONT_SIZE, "bold")
 
 
-def apply(root, name="dark"):
+def apply(root, name="dark", font_size=None):
     """Configure every ttk style used by the app and return the palette."""
+    global FONT, FONT_BOLD
+    size = max(8, min(20, int(font_size or DEFAULT_FONT_SIZE)))
+    FONT = ("Segoe UI", size)
+    FONT_BOLD = ("Segoe UI", size, "bold")
     p = PALETTES.get(name, PALETTES["dark"])
     st = ttk.Style(root)
     st.theme_use("clam")
@@ -36,8 +42,8 @@ def apply(root, name="dark"):
     st.configure("Card.TLabel", background=p["surface"], foreground=p["fg"])
     st.configure("Dim.TLabel", background=p["bg"], foreground=p["fg2"])
     st.configure("CardDim.TLabel", background=p["surface"], foreground=p["fg2"])
-    st.configure("Title.TLabel", background=p["surface"], foreground=p["fg"], font=FONT_BOLD)
-    st.configure("Section.TLabel", background=p["bg"], foreground=p["fg2"], font=("Segoe UI", 8, "bold"))
+    st.configure("Title.TLabel", background=p["surface"], foreground=p["fg"], font=("Segoe UI", size + 1, "bold"))
+    st.configure("Section.TLabel", background=p["bg"], foreground=p["fg2"], font=("Segoe UI", max(9, size - 2), "bold"))
     st.configure("Status.TFrame", background=p["surface2"])
     st.configure("Horizontal.TProgressbar", background=p["accent"], troughcolor=p["surface"],
                  bordercolor=p["surface2"], lightcolor=p["accent"], darkcolor=p["accent"], thickness=10)
@@ -48,7 +54,7 @@ def apply(root, name="dark"):
     st.layout("Menubar.TMenubutton", [("Menubutton.border", {"sticky": "nswe", "children": [
         ("Menubutton.padding", {"sticky": "nswe", "children": [("Menubutton.label", {"sticky": "nswe"})]})]})])
     flat = dict(bordercolor=p["surface"], lightcolor=p["surface"], darkcolor=p["surface"])
-    st.configure("Menubar.TMenubutton", background=p["surface"], foreground=p["fg"], padding=(10, 5), relief="flat",
+    st.configure("Menubar.TMenubutton", background=p["surface"], foreground=p["fg"], padding=(12, 6), relief="flat",
                  borderwidth=0, width=0, **flat)  # width 0: as wide as the label (ttk's default is 11 characters)
     hover = [("pressed", p["surface2"]), ("active", p["surface2"])]
     st.map("Menubar.TMenubutton", background=hover, bordercolor=hover, lightcolor=hover, darkcolor=hover,
@@ -65,7 +71,7 @@ def apply(root, name="dark"):
            foreground=[("selected", p["accent_fg"]), ("active", p["fg"])])
 
     st.configure("TButton", background=p["surface2"], foreground=p["fg"], bordercolor=p["surface2"],
-                 relief="flat", padding=(10, 5), focusthickness=0)
+                 relief="flat", padding=(12, 6), focusthickness=0)
     st.map("TButton", background=[("pressed", p["accent"]), ("active", p["border"])],
            foreground=[("pressed", p["accent_fg"])])
     st.configure("Accent.TButton", background=p["accent"], foreground=p["accent_fg"], bordercolor=p["accent"],
@@ -76,7 +82,7 @@ def apply(root, name="dark"):
     st.map("Side.TButton", background=[("pressed", p["accent"]), ("active", p["border"])],
            foreground=[("pressed", p["accent_fg"])])
     st.configure("Tool.TButton", background=p["surface"], foreground=p["fg"], bordercolor=p["surface"],
-                 padding=(8, 4), font=("Segoe UI Symbol", 12))
+                 padding=(8, 4), font=("Segoe UI Symbol", size + 3))
     st.map("Tool.TButton", background=[("active", p["surface2"])])
     st.configure("Toggle.TCheckbutton", background=p["surface"], foreground=p["fg2"], padding=(6, 4),
                  indicatorbackground=p["surface2"], indicatorforeground=p["accent"], upperbordercolor=p["border"],
@@ -106,10 +112,10 @@ def apply(root, name="dark"):
     st.map("TNotebook.Tab", background=[("selected", p["surface"])], foreground=[("selected", p["accent"])])
 
     st.configure("Treeview", background=p["surface"], fieldbackground=p["surface"], foreground=p["fg"],
-                 rowheight=26, borderwidth=0, bordercolor=p["surface"])
+                 rowheight=max(26, int(size * 2.5) + 4), borderwidth=0, bordercolor=p["surface"])
     st.map("Treeview", background=[("selected", p["select"])], foreground=[("selected", p["fg"])])
     st.configure("Treeview.Heading", background=p["surface2"], foreground=p["fg2"], relief="flat",
-                 padding=(6, 5), font=FONT_BOLD)
+                 padding=(8, 6), font=FONT_BOLD)
     st.map("Treeview.Heading", background=[("active", p["border"])])
     st.configure("Vertical.TScrollbar", background=p["surface2"], troughcolor=p["bg"], arrowcolor=p["fg2"],
                  bordercolor=p["bg"])
