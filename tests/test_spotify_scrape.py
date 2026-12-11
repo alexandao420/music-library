@@ -8,22 +8,22 @@ from pathlib import Path
 from unittest import mock
 
 # Stub rapidfuzz/tkinter if not installed in test environment
-if "rapidfuzz" not in sys.modules:
+try:
+    import rapidfuzz  # noqa: F401
+except ImportError:
     rf = types.ModuleType("rapidfuzz")
-    rf.fuzz = types.SimpleNamespace(token_sort_ratio=lambda a, b: 0)
+    rf.fuzz = types.SimpleNamespace(token_sort_ratio=lambda a, b: 100 if a == b else 0)
     sys.modules["rapidfuzz"] = rf
 
-if "tkinter" not in sys.modules:
+try:
+    import tkinter  # noqa: F401
+except ImportError:
     tk = types.ModuleType("tkinter")
-    tk.ttk = types.ModuleType("tkinter.ttk")
-    tk.messagebox = types.ModuleType("tkinter.messagebox")
-    tk.filedialog = types.ModuleType("tkinter.filedialog")
-    tk.simpledialog = types.ModuleType("tkinter.simpledialog")
     sys.modules["tkinter"] = tk
-    sys.modules["tkinter.ttk"] = tk.ttk
-    sys.modules["tkinter.messagebox"] = tk.messagebox
-    sys.modules["tkinter.filedialog"] = tk.filedialog
-    sys.modules["tkinter.simpledialog"] = tk.simpledialog
+    for sub in ("ttk", "messagebox", "filedialog", "simpledialog"):
+        m = types.ModuleType(f"tkinter.{sub}")
+        setattr(tk, sub, m)
+        sys.modules[f"tkinter.{sub}"] = m
 
 from musiclib import importers, spotify_scrape
 from musiclib.db import Library

@@ -2,17 +2,19 @@ import sys
 import types
 import unittest
 
-if "rapidfuzz" not in sys.modules:
+try:
+    import rapidfuzz  # noqa: F401
+except ImportError:
     rf = types.ModuleType("rapidfuzz")
-    rf.fuzz = types.SimpleNamespace(token_sort_ratio=lambda a, b: 0)
+    rf.fuzz = types.SimpleNamespace(token_sort_ratio=lambda a, b: 100 if a == b else 0)
     sys.modules["rapidfuzz"] = rf
 
-tk = sys.modules.get("tkinter")
-if tk is None:
+try:
+    import tkinter  # noqa: F401
+except ImportError:
     tk = types.ModuleType("tkinter")
     sys.modules["tkinter"] = tk
-for sub in ("ttk", "messagebox", "filedialog", "simpledialog"):
-    if not hasattr(tk, sub):
+    for sub in ("ttk", "messagebox", "filedialog", "simpledialog"):
         m = types.ModuleType(f"tkinter.{sub}")
         setattr(tk, sub, m)
         sys.modules[f"tkinter.{sub}"] = m
