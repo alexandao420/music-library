@@ -56,7 +56,7 @@ class LibraryTools:
     def scan(self):
         folder = filedialog.askdirectory(title="Music folder to scan")
         if folder:
-            self.run_bg("Scanning", lambda lib, job: files.scan_folder(lib, folder, on_count=job.count, cancel=job.cancel),
+            self.run_bg("Scanning", lambda lib, job: files.format_scan_summary(files.scan_folder(lib, folder, on_count=job.count, cancel=job.cancel)),
                         cancellable=True)
 
     # ---- files deleted or moved away outside musiclib --------------------------------------------------------

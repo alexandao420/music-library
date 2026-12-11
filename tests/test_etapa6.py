@@ -57,3 +57,36 @@ class TestEtapa6(unittest.TestCase):
             conn.close()
             self.assertEqual(rows, [("Queen", "Bohemian Rhapsody")])
 
+    def test_scan_folder_tracks_tag_errors_and_formats_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "music"
+            root.mkdir()
+            bad_mp3 = root / "Artist - Broken Song.mp3"
+            bad_mp3.write_bytes(b"not a real mp3")
+
+            lib = Library(str(Path(tmp) / "lib.db"))
+            fake_mutagen = types.ModuleType("mutagen")
+
+            def fail_open(path, easy=True):
+                raise RuntimeError("corrupt header")
+
+            fake_mutagen.File = fail_open
+            with mock.patch.dict(sys.modules, {"mutagen": fake_mutagen}):
+                summary = files.scan_folder(lib, root)
+            lib.close()
+
+            self.assertEqual(summary["files"], 1)
+            self.assertEqual(summary["orphans"], 1)
+            self.assertEqual(summary["errors"], 1)
+            self.assertEqual(len(summary["error_samples"]), 1)
+            self.assertIn("corrupt header", summary["error_samples"][0][1])
+
+            text = files.format_scan_summary(summary)
+            self.assertIn("Files found: 1", text)
+            self.assertIn("Added: 1", text)
+            self.assertIn("Tag read errors (used filename): 1", text)
+            self.assertIn("corrupt header", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

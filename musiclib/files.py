@@ -50,10 +50,11 @@ def _tag_str(f, *keys) -> str:
     return ""
 
 
-def read_tags_full(path: Path):
-    """(artist, title, duration, album, year, track_number) from tags, falling back to filename."""
+def _read_tags_checked(path: Path):
+    """Return ((artist, title, duration, album, year, track_number), error_str_or_None)."""
     artist = title = album = year = track_number = ""
     duration = None
+    err = None
     try:
         import mutagen
 
@@ -67,14 +68,20 @@ def read_tags_full(path: Path):
             year = m.group(1) if m else ""
             track_number = _tag_str(f, "tracknumber")
             duration = getattr(f.info, "length", None)
-    except Exception:
-        pass
+    except Exception as exc:
+        err = str(exc) or type(exc).__name__
     if not title:
         artist2, title = split_filename(path.stem)
         artist = artist or artist2
     else:
         title = strip_video_id(str(title))
-    return str(artist), clean_title(str(artist), str(title)), duration, album, year, track_number
+    return (str(artist), clean_title(str(artist), str(title)), duration, album, year, track_number), err
+
+
+def read_tags_full(path: Path):
+    """(artist, title, duration, album, year, track_number) from tags, falling back to filename."""
+    meta, _ = _read_tags_checked(path)
+    return meta
 
 
 def read_tags(path: Path):
@@ -133,6 +140,46 @@ COMMIT_EVERY_FILES = 500
 COMMIT_EVERY_SECONDS = 1.0
 
 
+
+_NUM_ARTIST_RE = re.compile(r"^\d{1,2}$")
+_NUM_PREFIX_RE = re.compile(r"^\d{1,2}\s*\.\s+(.+)$")
+
+
+def clean_numeric_artists(lib) -> int:
+    """Fix existing tracks where a leading track number ('01', '02. Chico Buarque') was parsed as the artist."""
+    import sqlite3
+
+    rows = lib.conn.execute("SELECT id, artist, title FROM tracks WHERE artist != ''").fetchall()
+    fixed = 0
+    with lib.tx():
+        for r in rows:
+            artist = (r["artist"] or "").strip()
+            title = (r["title"] or "").strip()
+            new_artist, new_title = artist, title
+            if _NUM_ARTIST_RE.match(artist):
+                if " - " in title:
+                    a2, t2 = title.split(" - ", 1)
+                    new_artist, new_title = a2.strip(), t2.strip()
+                else:
+                    new_artist = ""
+            else:
+                m = _NUM_PREFIX_RE.match(artist)
+                if m:
+                    new_artist = m.group(1).strip()
+            if (new_artist, new_title) == (artist, title):
+                continue
+            new_key = track_key(new_artist, new_title)
+            try:
+                lib.conn.execute(
+                    "UPDATE tracks SET artist=?, title=?, key=? WHERE id=?",
+                    (new_artist, new_title, new_key, r["id"]),
+                )
+                fixed += 1
+            except sqlite3.IntegrityError:
+                pass
+    return fixed
+
+
 def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=None,
                 commit_every=COMMIT_EVERY_FILES, rescan=False) -> dict:
     """Link audio files under root to library tracks. Unmatched files become local-only tracks.
@@ -141,7 +188,7 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
     """
     root = Path(root)
     all_files = list(_walk_audio(root))
-    summary = {"files": len(all_files), "skipped": 0, "matched": 0, "fuzzy": 0, "orphans": 0}
+    summary = {"files": len(all_files), "skipped": 0, "matched": 0, "fuzzy": 0, "orphans": 0, "errors": 0, "error_samples": []}
 
     if not rescan:
         known = {
@@ -158,6 +205,7 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
         files = all_files
 
     if not files:
+        clean_numeric_artists(lib)
         if on_count:
             on_count(len(all_files), len(all_files))
         return summary
@@ -207,12 +255,16 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
                 if stopped():
                     break
                 part = files[i:i + chunk]
-                for p, meta in zip(part, pool.map(read_tags_full, part)):
+                for p, (meta, err) in zip(part, pool.map(_read_tags_checked, part)):
                     if stopped():
                         break
                     done_n += 1
                     if on_count:
                         on_count(done_n - 1, total)
+                    if err:
+                        summary["errors"] += 1
+                        if len(summary["error_samples"]) < 15:
+                            summary["error_samples"].append((str(p), err))
                     artist, title, dur, album, year, track_number = meta
                     if not title:
                         continue
@@ -250,6 +302,7 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
                 continue
             done_one()
         lib.conn.commit()
+        clean_numeric_artists(lib)
     except BaseException:
         lib.conn.rollback()
         raise
@@ -397,3 +450,22 @@ def _recycle(paths):
     shell32.SHFileOperationW.argtypes = [ctypes.POINTER(Op)]
     shell32.SHFileOperationW.restype = ctypes.c_int
     shell32.SHFileOperationW(ctypes.byref(op))  # what is still there afterwards is what did not go
+
+
+def format_scan_summary(summary: dict) -> str:
+    """Format a scan_folder() summary dict as a readable multi-line report."""
+    lines = [
+        f"Files found: {summary.get('files', 0)}",
+        f"Matched: {summary.get('matched', 0)} · Fuzzy: {summary.get('fuzzy', 0)} · Added: {summary.get('orphans', 0)}",
+        f"Skipped (already indexed): {summary.get('skipped', 0)}",
+    ]
+    errs = summary.get("errors", 0)
+    if errs:
+        lines.append(f"Tag read errors (used filename): {errs}")
+        for path, msg in summary.get("error_samples", [])[:10]:
+            lines.append(f"  - {path}: {msg}")
+        if errs > 10:
+            lines.append(f"  ...and {errs - 10} more")
+    if summary.get("cancelled"):
+        lines.append("(Cancelled before finishing)")
+    return "\n".join(lines)
