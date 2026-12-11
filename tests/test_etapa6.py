@@ -88,5 +88,18 @@ class TestEtapa6(unittest.TestCase):
             self.assertIn("corrupt header", text)
 
 
+    def test_remove_tracks_deletes_rows_in_batches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Library(str(Path(tmp) / "rm.db"))
+            with lib.tx():
+                id1 = lib.upsert_track("A", "Song 1")
+                id2 = lib.upsert_track("B", "Song 2")
+                id3 = lib.upsert_track("C", "Song 3")
+            removed = files.remove_tracks(lib, [id1, id3])
+            self.assertEqual(removed, 2)
+            remaining = [r["id"] for r in lib.tracks()]
+            self.assertEqual(remaining, [id2])
+            lib.close()
+
 if __name__ == "__main__":
     unittest.main()

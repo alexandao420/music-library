@@ -284,3 +284,25 @@ class LibraryTools:
             ),
             cancellable=True,
         )
+
+    def remove_from_library(self, rows=None):
+        rows = rows if rows is not None else self._selected_rows()
+        if not rows:
+            return messagebox.showinfo("Remove from library", "Select the song(s) to remove first.")
+        if not messagebox.askyesno(
+            "Remove from library",
+            f"Remove {len(rows)} song(s) from your library database?\n\n"
+            "(Files on disk are NOT deleted; a database backup will be created first.)",
+            icon="warning",
+            default="no",
+        ):
+            return
+        paths = {r["local_path"] for r in rows if r["local_path"]}
+        if paths:
+            self.player.let_go(paths)
+        backup.backup_database(self.db_path, reason="pre-remove")
+        n = files.remove_tracks(self.lib, [r["id"] for r in rows])
+        self._base = None
+        self.refresh_playlists()
+        self.refresh()
+        self.status.set(f"Removed {n} song(s) from the library.")

@@ -469,3 +469,20 @@ def format_scan_summary(summary: dict) -> str:
     if summary.get("cancelled"):
         lines.append("(Cancelled before finishing)")
     return "\n".join(lines)
+
+
+def remove_tracks(lib, track_ids) -> int:
+    """Remove track entries from the library database in batches (files on disk are untouched)."""
+    ids = [int(i) for i in track_ids]
+    if not ids:
+        return 0
+    removed = 0
+    with lib.tx():
+        for k in range(0, len(ids), 500):
+            part = ids[k:k + 500]
+            cur = lib.conn.execute(
+                f"DELETE FROM tracks WHERE id IN ({','.join('?' * len(part))})",
+                part,
+            )
+            removed += cur.rowcount
+    return removed
