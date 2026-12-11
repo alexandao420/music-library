@@ -120,6 +120,7 @@ class CatalogPage:
         self._node_tracks = {}  # left tree iid -> list[Row]
         self._shown_tracks = []  # right table rows
         self._all_tracks = []
+        self._filter_after = None
 
         # Top filter bar
         self.bar = bar = ttk.Frame(bar_parent)
@@ -130,7 +131,7 @@ class CatalogPage:
         self.filter_entry = ttk.Entry(bar, textvariable=self.filter, width=30)
         self.filter_entry.pack(side="right")
         ttk.Label(bar, text="Filter", style="Dim.TLabel").pack(side="right", padx=(0, 6))
-        self.filter.trace_add("write", lambda *a: self.redraw())
+        self.filter.trace_add("write", lambda *a: self._filter_soon())
 
         # Split view: left hierarchy (Artists->Albums or Albums) | right tracks table
         self.frame = frame = ttk.Frame(body_parent)
@@ -201,6 +202,15 @@ class CatalogPage:
         self.tracks_tree.bind("<Button-3>", self._right_menu)
 
         self.restyle()
+
+    def _filter_soon(self):
+        if self._filter_after is not None:
+            self.frame.after_cancel(self._filter_after)
+        self._filter_after = self.frame.after(200, self._filter_now)
+
+    def _filter_now(self):
+        self._filter_after = None
+        self.redraw()
 
     def restyle(self):
         p = self.app.p
