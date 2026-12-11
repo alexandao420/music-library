@@ -1,0 +1,502 @@
+"""In-app audio player (pygame.mixer) with a queue, seek, volume, shuffle and repeat.
+
+UI-agnostic: the GUI polls `tick()` a few times a second and reads `position()`/`duration`.
+pygame's mixer plays mp3, ogg, flac and wav; other containers (m4a, wma, aac) are reported as
+unsupported so the caller can hand them to the system player.
+"""
+import os
+import random
+import time
+from pathlib import Path
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+
+SUPPORTED = {".mp3", ".ogg", ".flac", ".wav", ".opus"}
+COUNT_AFTER = 30.0  # seconds (or half the track, if shorter) before a listen counts as a play
+
+
+def available():
+    try:
+        import pygame  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def is_playable(path) -> bool:
+    return bool(path) and Path(path).suffix.lower() in SUPPORTED and os.path.exists(path)
+
+
+def _length(path):
+    try:
+        import mutagen
+
+        f = mutagen.File(str(path))
+        return float(f.info.length) if f is not None and f.info.length else None
+    except Exception:
+        return None
+
+
+class Player:
+    def __init__(self, on_change=None, on_play_counted=None, on_unplayable=None, on_queue=None):
+        """on_change(row|None, state)  - track or play/pause state changed
+        on_play_counted(row)           - a listen reached the play-count threshold
+        on_unplayable(row, reason)     - a queued track was skipped
+        on_queue()                     - the "up next" list changed
+
+        Two lists feed playback: `queue` is the context (a playlist, the shown list...) and `up_next`
+        is what the user lined up by hand, possibly from several playlists. Up next always goes first;
+        when it runs dry the context carries on after the last context track that played."""
+        self.on_change = on_change or (lambda *a: None)
+        self.on_play_counted = on_play_counted or (lambda r: None)
+        self.on_unplayable = on_unplayable or (lambda r, why: None)
+        self.on_queue = on_queue or (lambda: None)
+        self.up_next = []
+        self._extra = None       # the up-next track playing now (it is not part of `queue`)
+        self.queue = []          # list of sqlite rows / dicts with local_path
+        self.index = -1
+        self.shuffle = False
+        self.repeat = "off"      # off | all | one
+        self.paused = False
+        self.volume = 0.8
+        self.duration = None
+        self._offset = 0.0       # where the current playback segment started (seconds)
+        self._counted = False
+        self._ready = False
+        self._order = []         # play order of queue indices when shuffled
+        self._started_at = None
+        self.device = None       # name of the chosen output device, None = system default
+        self._cued = None        # seconds: the current track was put back by restore() and plays from there on resume
+
+    # -- mixer ---------------------------------------------------------------------
+    def _init_mixer(self, device):
+        """Open the mixer on `device` (None = default). On Windows SDL's WASAPI driver refuses some
+        endpoints by name ("can't initialize audio client"), so those are retried through DirectSound."""
+        import pygame
+
+        if not device:
+            return pygame.mixer.init()
+        try:
+            return pygame.mixer.init(devicename=device)
+        except pygame.error:
+            if os.name != "nt":
+                raise
+        saved = os.environ.get("SDL_AUDIODRIVER")
+        os.environ["SDL_AUDIODRIVER"] = "directsound"
+        try:
+            pygame.mixer.init(devicename=device)
+        finally:
+            if saved is None:
+                os.environ.pop("SDL_AUDIODRIVER", None)
+            else:
+                os.environ["SDL_AUDIODRIVER"] = saved
+
+    def _mixer(self, strict=False):
+        import pygame
+
+        if not self._ready:
+            try:
+                self._init_mixer(self.device)
+            except pygame.error:
+                if strict or not self.device:
+                    raise
+                self.device = None  # the saved device is gone (unplugged...): use the default
+                self._init_mixer(None)
+            self._ready = True
+        return pygame.mixer
+
+    def devices(self):
+        """Names of the audio output devices (opens the mixer if needed; [] if they cannot be listed)."""
+        try:
+            from pygame._sdl2 import audio as sdl_audio
+
+            self._mixer()
+            return list(sdl_audio.get_audio_device_names(False))
+        except Exception:
+            return []
+
+    def set_device(self, name):
+        """Switch output to `name` (None = system default). Playback carries on from the same spot.
+        Raises if the device cannot be opened; the previous device is restored in that case."""
+        name = name or None
+        if name == self.device:
+            return
+        previous, row = self.device, self.current
+        if self._cued is not None:
+            row = None  # a cued track is loaded only when it is played
+        pos, was_paused, counted = self.position(), self.paused, self._counted
+        if self._ready:
+            import pygame
+
+            pygame.mixer.music.stop()
+            pygame.mixer.quit()
+            self._ready = False
+        self.device = name
+        try:
+            self._mixer(strict=True)
+        except Exception:
+            self.device = previous
+            if row is not None:
+                self._resume_at(pos, was_paused, counted)
+            raise
+        if row is not None:
+            self._resume_at(pos, was_paused, counted)
+
+    def _resume_at(self, pos, was_paused, counted):
+        row = self._extra
+        if (self._play_extra(row, pos) if row is not None else self._play_index(self.index, start=pos)):
+            self._counted = counted
+            if was_paused:
+                self.pause()
+
+    def close(self):
+        if self._ready:
+            import pygame
+
+            pygame.mixer.music.stop()
+            pygame.mixer.quit()
+            self._ready = False
+
+    # -- queue ---------------------------------------------------------------------
+    @property
+    def current(self):
+        if self._extra is not None:
+            return self._extra
+        return self.queue[self.index] if 0 <= self.index < len(self.queue) else None
+
+    # -- up next ---------------------------------------------------------------------
+    def add_next(self, rows):
+        """Play these right after the current track (in the given order). Returns how many were added;
+        tracks without a local file cannot be queued."""
+        rows = [r for r in rows if r["local_path"]]
+        self.up_next[0:0] = rows
+        self.on_queue()
+        return len(rows)
+
+    def add_last(self, rows):
+        """Append to the end of up next. Returns how many were added."""
+        rows = [r for r in rows if r["local_path"]]
+        self.up_next.extend(rows)
+        self.on_queue()
+        return len(rows)
+
+    def insert_up_next(self, index, rows):
+        """Put these in up next at `index` (clamped). Returns how many were added."""
+        rows = [r for r in rows if r["local_path"]]
+        index = max(0, min(index, len(self.up_next)))
+        self.up_next[index:index] = rows
+        self.on_queue()
+        return len(rows)
+
+    def move_up_next_to(self, src, dst):
+        """Drag-and-drop move: take entry `src` and put it in front of what is now at `dst`
+        (dst == len(up_next) means the end). Returns its new index."""
+        n = len(self.up_next)
+        if not (0 <= src < n):
+            return src
+        dst = max(0, min(dst, n))
+        row = self.up_next.pop(src)
+        if dst > src:
+            dst -= 1
+        self.up_next.insert(dst, row)
+        if dst != src:
+            self.on_queue()
+        return dst
+
+    def remove_up_next(self, indexes):
+        for i in sorted(set(indexes), reverse=True):
+            if 0 <= i < len(self.up_next):
+                del self.up_next[i]
+        self.on_queue()
+
+    def move_up_next(self, i, delta):
+        """Move one entry up (-1) or down (+1). Returns its new index."""
+        j = i + delta
+        if not (0 <= i < len(self.up_next) and 0 <= j < len(self.up_next)):
+            return i
+        self.up_next[i], self.up_next[j] = self.up_next[j], self.up_next[i]
+        self.on_queue()
+        return j
+
+    def peek_context(self):
+        """The track that will play after up next runs out, if any."""
+        if self.index < 0 or not self.queue:
+            return None
+        nxt = self._next_index(self.index, auto=True)
+        return self.queue[nxt] if nxt is not None else None
+
+    def clear_up_next(self):
+        self.up_next.clear()
+        self.on_queue()
+
+    def play_up_next(self, i):
+        """Jump to an entry of up next (it leaves the list)."""
+        if not 0 <= i < len(self.up_next):
+            return False
+        row = self.up_next.pop(i)
+        self.on_queue()
+        return self._play_extra(row)
+
+    def _play_extra(self, row, start=0.0):
+        if self._start(row, start):
+            self._extra = row
+            self.on_change(row, "playing")
+            return True
+        return False
+
+    def _advance_extra(self):
+        """Start the first playable up-next track. False when the list is empty (or none could play)."""
+        started = False
+        changed = bool(self.up_next)
+        while self.up_next and not started:
+            started = self._play_extra(self.up_next.pop(0))
+        if changed:
+            self.on_queue()
+        return started
+
+    # -- carrying on next time -----------------------------------------------------------
+    def snapshot(self):
+        """What restore() needs to put this queue back in the next session: track ids, not rows."""
+        return {"queue": [r["id"] for r in self.queue], "order": list(self._order), "index": self.index,
+                "extra": self._extra["id"] if self._extra is not None else None,
+                "up_next": [r["id"] for r in self.up_next],
+                "pos": round(self.position(), 1), "counted": self._counted}
+
+    def restore(self, saved, rows_by_id):
+        """Put back a snapshot(): the queue, its shuffled order, up next and the track that was playing, cued at the
+        spot it had reached but silent until resume() (or toggle()). Tracks missing from `rows_by_id` (deleted, or
+        without a file now) are left out. Returns the cued track, or None."""
+        ids = list(saved.get("queue") or [])
+        keep = [k for k, tid in enumerate(ids) if tid in rows_by_id]
+        new_index = {k: n for n, k in enumerate(keep)}
+        self.queue = [rows_by_id[ids[k]] for k in keep]
+        order = [new_index[k] for k in saved.get("order") or [] if k in new_index]
+        self._order = order if sorted(order) == list(range(len(self.queue))) else list(range(len(self.queue)))
+        self.up_next = [rows_by_id[t] for t in saved.get("up_next") or [] if t in rows_by_id]
+        self.index = new_index.get(saved.get("index"), -1)
+        self._extra = rows_by_id.get(saved.get("extra"))
+        row = self.current
+        if row is not None:
+            self.paused = True
+            self._cued = max(0.0, float(saved.get("pos") or 0.0))
+            self._counted = bool(saved.get("counted"))  # a listen already counted is not counted again
+            self.duration = row["duration"] or _length(row["local_path"])
+        self.on_queue()
+        return row
+
+    def set_queue(self, rows, start=0):
+        """Replace the queue (only tracks that have a local file) and start at `start`
+        (an index into the *given* rows)."""
+        rows = list(rows)
+        first = rows[start] if 0 <= start < len(rows) else None
+        self.queue = [r for r in rows if r["local_path"]]
+        self._order = list(range(len(self.queue)))
+        if self.shuffle:
+            random.shuffle(self._order)
+        if not self.queue:
+            self.stop()
+            return False
+        if first is not None and first["local_path"]:
+            idx = next((i for i, r in enumerate(self.queue) if r["id"] == first["id"]), 0)
+            if self.shuffle:
+                self._order.remove(idx)
+                self._order.insert(0, idx)
+            return self._play_index(idx)
+        return self._play_index(self._order[0])
+
+    def enqueue(self, rows):
+        for r in rows:
+            if r["local_path"]:
+                self.queue.append(r)
+                self._order.append(len(self.queue) - 1)
+
+    def set_shuffle(self, on):
+        self.shuffle = bool(on)
+        cur = self.index
+        self._order = list(range(len(self.queue)))
+        if self.shuffle:
+            random.shuffle(self._order)
+            if cur in self._order:
+                self._order.remove(cur)
+                self._order.insert(0, cur)
+
+    def _pos_in_order(self):
+        try:
+            return self._order.index(self.index)
+        except ValueError:
+            return -1
+
+    # -- transport -------------------------------------------------------------------
+    def _start(self, row, start=0.0):
+        """Load and play one file. False (after telling on_unplayable) if it cannot be played."""
+        path = row["local_path"]
+        if not is_playable(path):
+            reason = "file not found" if not os.path.exists(path or "") else \
+                f"{Path(path).suffix or 'this'} format is not supported by the built-in player"
+            self.on_unplayable(row, reason)
+            return False
+        try:
+            m = self._mixer()
+            m.music.load(path)
+            m.music.set_volume(self.volume)
+            m.music.play(start=start)
+        except Exception as exc:  # corrupt file / no audio device
+            self.on_unplayable(row, str(exc))
+            return False
+        self.paused = False
+        self._cued = None
+        self._offset = start
+        self._counted = False
+        self.duration = row["duration"] if row["duration"] else _length(path)
+        self._started_at = time.time()
+        return True
+
+    def _play_index(self, idx, start=0.0):
+        """Play queue[idx]; skips forward over unplayable files. Returns True if something plays."""
+        tried = 0
+        while 0 <= idx < len(self.queue) and tried <= len(self.queue):
+            row = self.queue[idx]
+            if self._start(row, start):
+                self.index = idx
+                self._extra = None
+                self.on_change(row, "playing")
+                return True
+            tried += 1
+            nxt = self._next_index(idx, auto=True)
+            if nxt is None or nxt == idx:
+                break
+            idx = nxt
+        self.stop()
+        return False
+
+    def _next_index(self, idx, auto):
+        if not self.queue:
+            return None
+        if auto and self.repeat == "one":
+            return idx
+        pos = self._order.index(idx) if idx in self._order else -1
+        if pos + 1 < len(self._order):
+            return self._order[pos + 1]
+        if self.repeat == "all" or not auto:
+            return self._order[0]
+        return None
+
+    def next(self):
+        if self._advance_extra():
+            return True
+        nxt = self._next_index(self.index, auto=False)
+        if nxt is not None:
+            return self._play_index(nxt)
+        return False
+
+    def previous(self):
+        """Restart the track if it is past 3 s, otherwise go to the one before."""
+        if self.position() > 3.0 or self._extra is not None:
+            return self.seek(0)
+        pos = self._pos_in_order()
+        if pos > 0:
+            return self._play_index(self._order[pos - 1])
+        if self.repeat == "all" and self._order:
+            return self._play_index(self._order[-1])
+        return self.seek(0)
+
+    def pause(self):
+        if self._ready and self.current is not None and not self.paused:
+            self._mixer().music.pause()
+            self.paused = True
+            self.on_change(self.current, "paused")
+
+    def resume(self):
+        if self._cued is not None and self.current is not None:
+            pos, self._cued = self._cued, None
+            self._resume_at(pos, False, self._counted)
+            return
+        if self._ready and self.current is not None and self.paused:
+            self._mixer().music.unpause()
+            self.paused = False
+            self.on_change(self.current, "playing")
+
+    def toggle(self):
+        if self.current is None:
+            return False
+        self.resume() if self.paused else self.pause()
+        return True
+
+    def stop(self):
+        if self._ready:
+            self._mixer().music.stop()
+        had = self.current is not None
+        self.paused = False
+        self._cued = None
+        self._extra = None
+        self.index = -1
+        self.duration = None
+        self._offset = 0.0
+        if had:
+            self.on_change(None, "stopped")
+
+    def let_go(self, paths):
+        """Stop, and close its file, if the current track is one of `paths`: Windows cannot move a file that is
+        open to the Recycle Bin. True if it stopped."""
+        row = self.current
+        if row is None or row["local_path"] not in paths:
+            return False
+        self.stop()
+        if self._ready:
+            try:
+                self._mixer().music.unload()
+            except Exception:  # older pygame without unload(): stop() is the most it can do
+                pass
+        return True
+
+    def seek(self, seconds):
+        row = self.current
+        if row is None:
+            return False
+        seconds = max(0.0, float(seconds))
+        if self.duration:
+            seconds = min(seconds, max(self.duration - 0.5, 0.0))
+        if self._cued is not None:  # not loaded yet: it will start from there
+            self._cued = seconds
+            return True
+        was_paused = self.paused
+        counted = self._counted
+        ok = self._play_extra(row, seconds) if self._extra is not None else self._play_index(self.index, start=seconds)
+        self._counted = counted  # seeking must not let one listen count twice
+        if ok and was_paused:
+            self.pause()
+        return ok
+
+    def set_volume(self, v):
+        self.volume = min(1.0, max(0.0, float(v)))
+        if self._ready:
+            self._mixer().music.set_volume(self.volume)
+
+    def position(self):
+        """Seconds into the current track."""
+        if self._cued is not None and self.current is not None:
+            return self._cued
+        if not self._ready or self.current is None:
+            return 0.0
+        played = self._mixer().music.get_pos()  # ms of actual playback since play(), pause-aware
+        return self._offset + (max(played, 0) / 1000.0)
+
+    # -- polling -----------------------------------------------------------------------
+    def tick(self):
+        """Call ~4x/second: counts plays and advances at the end of a track."""
+        row = self.current
+        if row is None or not self._ready or self.paused:
+            return
+        pos = self.position()
+        threshold = min(COUNT_AFTER, (self.duration or COUNT_AFTER * 2) / 2.0)
+        if not self._counted and pos >= threshold:
+            self._counted = True
+            self.on_play_counted(row)
+        if not self._mixer().music.get_busy():
+            if self._advance_extra():
+                return
+            nxt = self._next_index(self.index, auto=True)
+            if nxt is None:
+                self.stop()
+            else:
+                self._play_index(nxt)
