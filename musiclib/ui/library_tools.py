@@ -166,7 +166,7 @@ class LibraryTools:
         self._dedupe_dialog(groups, "by name")
 
     def dedupe_audio(self):
-        from . import fingerprint
+        from .. import fingerprint
 
         if not fingerprint.fpcalc_path():
             return self._need_fpcalc()
@@ -182,7 +182,7 @@ class LibraryTools:
                             "3. Restart the app.")
 
     def fingerprint_files(self):
-        from . import fingerprint
+        from .. import fingerprint
 
         if not fingerprint.fpcalc_path():
             return self._need_fpcalc()

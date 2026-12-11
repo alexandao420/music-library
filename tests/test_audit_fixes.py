@@ -21,9 +21,16 @@ for sub in ("ttk", "messagebox", "filedialog", "simpledialog"):
         sys.modules[f"tkinter.{sub}"] = m
 
 from musiclib import organizer
+from musiclib.ui.library_tools import LibraryTools
 
 
 class TestAuditFixes(unittest.TestCase):
+    def test_library_tools_imports_fingerprint_from_parent(self):
+        src_dedupe = inspect.getsource(LibraryTools.dedupe_audio)
+        src_fp = inspect.getsource(LibraryTools.fingerprint_files)
+        self.assertIn("from .. import fingerprint", src_dedupe)
+        self.assertIn("from .. import fingerprint", src_fp)
+
     def test_organizer_handles_asf_unicode_attribute_album(self):
         class FakeASFAttr:
             def __str__(self):
