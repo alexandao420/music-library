@@ -1,0 +1,44 @@
+# Personal data - never publish a music library
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.db.bak*
+failed_downloads.json
+cookies.txt
+*cookies*.txt
+.env
+.env.*
+
+# Media and generated output
+test_downloads/
+downloads/
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.wav
+*.m3u
+musiclib_dashboard.html
+dashboard.html
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editors / tools
+.idea/
+.vscode/
+.claude/settings.local.json
+.DS_Store
+Thumbs.db
