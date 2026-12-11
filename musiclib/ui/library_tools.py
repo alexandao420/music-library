@@ -249,6 +249,16 @@ class LibraryTools:
         self.status.set(f"Backup saved to {out}")
         messagebox.showinfo("Backup", f"Database backup saved to:\n{out}")
 
+    def fix_tags_and_names(self, rows=None):
+        from .fix_tags_dialog import FixTagsDialog
+
+        pool = [r for r in (rows if rows is not None else self._selected_rows()) if r["local_path"]]
+        if not pool:
+            pool = [r for r in self.lib.tracks(local=True) if r["local_path"]]
+        if not pool:
+            return messagebox.showinfo("Fix tags & filenames", "No local files in library yet.")
+        FixTagsDialog(self, pool)
+
     def autofill_tags(self, rows=None):
         sel = [r for r in (rows if rows is not None else self._selected_rows()) if r["local_path"]]
         if sel:

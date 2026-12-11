@@ -279,6 +279,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_separator()
         m.add_command(label="Edit tags & cover...", accelerator="Ctrl+E", command=self.edit_tags)
         m.add_command(label="Auto-fill tags & covers from internet...", command=self.autofill_tags)
+        m.add_command(label="Fix wrong tags & filenames...", command=self.fix_tags_and_names)
         m.add_command(label="Write artist/title tags to files...", command=self.tag_files)
         m.add_command(label="Organize files into folders...", command=self.organize_files)
         m.add_command(label="Backup database now...", command=self.backup_db)

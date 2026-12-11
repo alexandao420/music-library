@@ -1,0 +1,442 @@
+"""Identify and fix wrong track tags and filenames using AcoustID audio fingerprints,
+filename/folder cleanup, and online metadata lookup (iTunes / MusicBrainz).
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import subprocess
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from . import backup, fingerprint, normalize, organizer, tag_lookup
+
+ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
+USER_AGENT = "MusicLibrary/1.0 (https://github.com/alexandao420/MusicLibrary)"
+
+_NOISE_PATTERNS = [
+    r"\(\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|lyrics?|audio|hd|4k|hq|remastered(?:\s*\d{4})?|explicit|clean)\s*\)",
+    r"\[\s*(?:official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|lyrics?|audio|hd|4k|hq|320\s*kbps|mp3|flac|m4a|remastered(?:\s*\d{4})?)\s*\]",
+    r"(?i)\b(?:320kbps|128kbps|256kbps|www\.[a-z0-9.-]+\.[a-z]{2,})\b",
+]
+_GENERIC_ARTISTS = {
+    "", "unknown", "unknown artist", "desconhecido", "artista desconhecido",
+    "various", "various artists", "vários artistas", "track", "audio", "music",
+}
+_GENERIC_DIRS = {
+    "music", "musicas", "músicas", "downloads", "download", "desktop",
+    "documents", "documentos", "tracks", "songs", "organized", "unsorted",
+    "tmp", "temp", "audio",
+}
+
+
+def clean_text(text: str) -> str:
+    """Strip common download/YouTube noise and normalize whitespace."""
+    s = (text or "").replace("_", " ").strip()
+    for pat in _NOISE_PATTERNS:
+        s = re.sub(pat, " ", s, flags=re.IGNORECASE)
+    s = normalize.strip_video_id(s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" -–—")
+    return s
+
+
+def strip_leading_track_num(title: str) -> str:
+    """Remove leading track numbers like '01 - Song' or '01. Song'."""
+    s = (title or "").strip()
+    s = re.sub(r"^\d{1,3}\s*[-._)]\s*", "", s)
+    return s.strip()
+
+
+def _is_generic_artist(artist: str) -> bool:
+    return (artist or "").strip().lower() in _GENERIC_ARTISTS
+
+
+def guess_from_row_and_path(row: dict) -> tuple[str, str]:
+    """Return best cleaned (artist, title) guess from current tags, filename, and parent folders."""
+    raw_artist = clean_text(str(row.get("artist") or ""))
+    raw_title = strip_leading_track_num(clean_text(str(row.get("title") or "")))
+    local_path = row.get("local_path") or ""
+
+    if local_path:
+        p = Path(local_path)
+        stem_clean = clean_text(p.stem)
+        f_artist, f_title = normalize.split_filename(stem_clean)
+        f_artist = clean_text(f_artist)
+        f_title = strip_leading_track_num(clean_text(f_title))
+
+        if _is_generic_artist(raw_artist) and f_artist:
+            raw_artist = f_artist
+        if (not raw_title or raw_title.lower().startswith("track ")) and f_title:
+            raw_title = f_title
+
+        # If artist is still generic, inspect parent folders (e.g. Artist/Album/01 - Song.mp3)
+        if _is_generic_artist(raw_artist):
+            for parent in (p.parent, p.parent.parent):
+                name = clean_text(parent.name)
+                if name and name.lower() not in _GENERIC_DIRS and len(name) > 1:
+                    # Prefer grandparent if parent looks like an album (only if grandparent is non-generic)
+                    if parent == p.parent and p.parent.parent.name.lower() not in _GENERIC_DIRS and p.parent.parent != p.parent:
+                        gp = clean_text(p.parent.parent.name)
+                        if gp and gp.lower() not in _GENERIC_DIRS:
+                            raw_artist = gp
+                            break
+                    raw_artist = name
+                    break
+
+    return raw_artist, raw_title
+
+
+def _fpcalc_compressed(file_path: str | Path) -> tuple[int, str] | None:
+    """Run fpcalc without -raw to get (duration_int, compressed_fingerprint) for AcoustID."""
+    exe = fingerprint.fpcalc_path()
+    if not exe:
+        return None
+    out = subprocess.run(
+        [exe, "-length", "120", str(file_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        creationflags=fingerprint.NO_WINDOW,
+    )
+    if out.returncode != 0:
+        return None
+    duration = None
+    fp = ""
+    for line in out.stdout.splitlines():
+        if line.startswith("DURATION="):
+            try:
+                duration = int(round(float(line.split("=", 1)[1])))
+            except ValueError:
+                pass
+        elif line.startswith("FINGERPRINT="):
+            fp = line.split("=", 1)[1].strip()
+    if not duration or not fp:
+        return None
+    return duration, fp
+
+
+def lookup_acoustid(file_path: str | Path, api_key: str) -> dict | None:
+    """Identify a track by its audio fingerprint via AcoustID."""
+    key = (api_key or "").strip()
+    if not key:
+        return None
+    fp_data = _fpcalc_compressed(file_path)
+    if not fp_data:
+        return None
+    duration, fp = fp_data
+    params = urllib.parse.urlencode(
+        {
+            "client": key,
+            "meta": "recordings releasegroups compress",
+            "duration": str(duration),
+            "fingerprint": fp,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        ACOUSTID_URL,
+        data=params,
+        headers={"User-Agent": USER_AGENT},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+
+    if payload.get("status") != "ok":
+        return None
+    results = sorted(payload.get("results") or [], key=lambda r: float(r.get("score") or 0), reverse=True)
+    for res in results:
+        score = float(res.get("score") or 0)
+        if score < 0.5:
+            continue
+        for rec in res.get("recordings") or []:
+            title = (rec.get("title") or "").strip()
+            artists = ", ".join(
+                (a.get("name") or "").strip()
+                for a in (rec.get("artists") or [])
+                if (a.get("name") or "").strip()
+            )
+            if not title or not artists:
+                continue
+            album = ""
+            year = ""
+            rgs = rec.get("releasegroups") or []
+            if rgs:
+                album = (rgs[0].get("title") or "").strip()
+            return {
+                "artist": artists,
+                "title": title,
+                "album": album,
+                "year": year,
+                "genre": "",
+                "track_number": "",
+                "cover_url": "",
+                "source": "AcoustID",
+                "score": score,
+            }
+    return None
+
+
+def _suggested_filename(artist: str, title: str, orig_path: str) -> str:
+    ext = Path(orig_path).suffix
+    a = organizer.sanitize_name(artist) if artist else ""
+    t = organizer.sanitize_name(title) if title else ""
+    if a and t:
+        return f"{a} - {t}{ext}"
+    if t:
+        return f"{t}{ext}"
+    return Path(orig_path).name
+
+
+def _row_dict(row) -> dict:
+    return dict(row) if not isinstance(row, dict) else row
+
+
+def plan_fixes(
+    rows,
+    *,
+    acoustid_key: str = "",
+    use_acoustid: bool = True,
+    use_online: bool = True,
+    on_progress=None,
+    cancel=None,
+) -> list[dict]:
+    """Analyze tracks and return proposed tag/filename fixes."""
+    items = [_row_dict(r) for r in rows if (_row_dict(r).get("local_path") or "").strip()]
+    total = len(items)
+    proposals: list[dict] = []
+
+    for idx, row in enumerate(items, 1):
+        if cancel is not None and cancel.is_set():
+            break
+        local_path = row["local_path"]
+        if not Path(local_path).is_file():
+            if on_progress:
+                on_progress(idx, total, Path(local_path).name)
+            continue
+
+        cur_artist = str(row.get("artist") or "").strip()
+        cur_title = str(row.get("title") or "").strip()
+        cur_album = str(row.get("album") or "").strip()
+        cur_year = str(row.get("year") or "").strip()
+        cur_genre = str(row.get("genre") or "").strip()
+        cur_track_num = str(row.get("track_number") or "").strip()
+        cur_name = Path(local_path).name
+
+        if on_progress:
+            on_progress(idx, total, cur_name)
+
+        meta = None
+        if use_acoustid and acoustid_key:
+            meta = lookup_acoustid(local_path, acoustid_key)
+            if meta and use_online:
+                # Enrich album/year/genre/cover via iTunes/MusicBrainz using identified artist+title
+                extra = tag_lookup.lookup_metadata(meta["artist"], meta["title"])
+                if extra:
+                    for field in ("album", "year", "genre", "track_number", "cover_url"):
+                        if not meta.get(field) and extra.get(field):
+                            meta[field] = extra[field]
+
+        guess_artist, guess_title = guess_from_row_and_path(row)
+
+        if meta is None and use_online:
+            if guess_title:
+                meta = tag_lookup.lookup_metadata(guess_artist, guess_title)
+                if meta is None and guess_artist and guess_artist.lower() != guess_title.lower():
+                    # Try swapped artist/title in case tags or filename were reversed
+                    swapped = tag_lookup.lookup_metadata(guess_title, guess_artist)
+                    if swapped:
+                        meta = swapped
+
+        if meta:
+            new_artist = meta.get("artist") or guess_artist or cur_artist
+            new_title = meta.get("title") or guess_title or cur_title
+            new_album = meta.get("album") or cur_album
+            new_year = meta.get("year") or cur_year
+            new_genre = meta.get("genre") or cur_genre
+            new_track_num = meta.get("track_number") or cur_track_num
+            cover_url = meta.get("cover_url") or ""
+            source = meta.get("source") or "Online"
+            score = float(meta.get("score") or 1.0)
+        else:
+            new_artist = guess_artist or cur_artist
+            new_title = guess_title or cur_title
+            new_album = cur_album
+            new_year = cur_year
+            new_genre = cur_genre
+            new_track_num = cur_track_num
+            cover_url = ""
+            source = "Filename/Clean"
+            score = 0.0
+
+        new_name = _suggested_filename(new_artist, new_title, local_path)
+
+        changed = (
+            new_artist != cur_artist
+            or new_title != cur_title
+            or (new_album and new_album != cur_album)
+            or (new_year and new_year != cur_year)
+            or (new_genre and new_genre != cur_genre)
+            or new_name != cur_name
+            or bool(cover_url)
+        )
+        if not changed:
+            continue
+
+        proposals.append(
+            {
+                "track_id": row["id"],
+                "local_path": local_path,
+                "cur_artist": cur_artist,
+                "cur_title": cur_title,
+                "cur_album": cur_album,
+                "cur_year": cur_year,
+                "cur_genre": cur_genre,
+                "new_artist": new_artist,
+                "new_title": new_title,
+                "new_album": new_album,
+                "new_year": new_year,
+                "new_genre": new_genre,
+                "new_track_number": new_track_num,
+                "cover_url": cover_url,
+                "cur_filename": cur_name,
+                "new_filename": new_name,
+                "source": source,
+                "score": score,
+            }
+        )
+
+    return proposals
+
+
+def _unique_target(target: Path, current: Path) -> Path:
+    """Return a non-colliding path in the same folder."""
+    if target == current or not target.exists():
+        return target
+    stem, suffix = target.stem, target.suffix
+    n = 1
+    while True:
+        cand = target.with_name(f"{stem} ({n}){suffix}")
+        if cand == current or not cand.exists():
+            return cand
+        n += 1
+
+
+def _write_tags_overwrite(path: str | Path, prop: dict, cover_bytes: bytes | None) -> bool:
+    import mutagen
+    from mutagen.id3 import APIC, ID3
+
+    p = Path(path)
+    f = mutagen.File(str(p), easy=True)
+    if f is None:
+        return False
+    if f.tags is None:
+        f.add_tags()
+    if prop.get("new_artist"):
+        f["artist"] = [prop["new_artist"]]
+    if prop.get("new_title"):
+        f["title"] = [prop["new_title"]]
+    if prop.get("new_album"):
+        f["album"] = [prop["new_album"]]
+    if prop.get("new_year"):
+        f["date"] = [prop["new_year"]]
+    if prop.get("new_genre"):
+        f["genre"] = [prop["new_genre"]]
+    if prop.get("new_track_number"):
+        f["tracknumber"] = [prop["new_track_number"]]
+    f.save()
+
+    if cover_bytes and p.suffix.lower() == ".mp3":
+        try:
+            raw = ID3(str(p))
+            if not raw.getall("APIC"):
+                raw.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=cover_bytes))
+                raw.save(v2_version=3)
+        except Exception:
+            pass
+    return True
+
+
+def apply_fixes(
+    lib,
+    proposals: list[dict],
+    *,
+    write_tags: bool = True,
+    rename_files: bool = True,
+    fetch_cover: bool = True,
+    on_progress=None,
+    cancel=None,
+) -> dict:
+    """Apply approved tag and filename fixes safely with automatic DB backup."""
+    if proposals and getattr(lib, "path", None) and str(lib.path) != ":memory:":
+        backup.backup_database(lib.path, reason="pre-fix-tags")
+
+    cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
+    applied = 0
+    renamed = 0
+    tags_written = 0
+    failed: list[tuple[str, str]] = []
+    total = len(proposals)
+
+    for idx, prop in enumerate(proposals, 1):
+        if cancel is not None and cancel.is_set():
+            break
+        cur_path = Path(prop["local_path"])
+        if on_progress:
+            on_progress(idx, total, cur_path.name)
+        if not cur_path.is_file():
+            failed.append((cur_path.name, "File not found"))
+            continue
+
+        new_path = cur_path
+        try:
+            if write_tags:
+                cover = None
+                if fetch_cover and prop.get("cover_url"):
+                    cover = tag_lookup._get_bytes(prop["cover_url"])
+                if _write_tags_overwrite(cur_path, prop, cover):
+                    tags_written += 1
+
+            if rename_files and prop.get("new_filename") and prop["new_filename"] != cur_path.name:
+                target = _unique_target(cur_path.with_name(prop["new_filename"]), cur_path)
+                if target != cur_path:
+                    cur_path.rename(target)
+                    new_path = target
+                    renamed += 1
+
+            updates = {"artist": prop["new_artist"], "title": prop["new_title"], "local_path": str(new_path)}
+            new_key = normalize.track_key(prop["new_artist"], prop["new_title"])
+            existing = lib.conn.execute(
+                "SELECT id FROM tracks WHERE key=? AND id<>?",
+                (new_key, prop["track_id"]),
+            ).fetchone()
+            if existing is None:
+                updates["key"] = new_key
+            for col, val in (
+                ("album", prop.get("new_album")),
+                ("year", prop.get("new_year")),
+                ("genre", prop.get("new_genre")),
+                ("track_number", prop.get("new_track_number")),
+            ):
+                if col in cols and val:
+                    updates[col] = val
+
+            set_sql = ", ".join(f"{k}=?" for k in updates)
+            with lib.tx():
+                lib.conn.execute(
+                    f"UPDATE tracks SET {set_sql} WHERE id=?",
+                    (*updates.values(), prop["track_id"]),
+                )
+            applied += 1
+        except (OSError, sqlite3.Error, Exception) as exc:
+            failed.append((cur_path.name, str(exc)))
+
+    return {
+        "applied": applied,
+        "renamed": renamed,
+        "tags_written": tags_written,
+        "failed": failed,
+    }

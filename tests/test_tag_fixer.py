@@ -1,0 +1,179 @@
+import io
+import json
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+try:
+    import rapidfuzz  # noqa: F401
+except ImportError:
+    rf = types.ModuleType("rapidfuzz")
+    rf.fuzz = types.SimpleNamespace(token_sort_ratio=lambda a, b: 100 if a == b else 0)
+    sys.modules["rapidfuzz"] = rf
+
+try:
+    import tkinter  # noqa: F401
+except ImportError:
+    tk = types.ModuleType("tkinter")
+    sys.modules["tkinter"] = tk
+    for sub in ("ttk", "messagebox", "filedialog", "simpledialog"):
+        m = types.ModuleType(f"tkinter.{sub}")
+        setattr(tk, sub, m)
+        sys.modules[f"tkinter.{sub}"] = m
+
+from musiclib import tag_fixer, tag_lookup
+from musiclib.db import Library
+
+
+class TestTagFixer(unittest.TestCase):
+    def test_clean_and_guess_from_path_and_parent_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            song = root / "Pink Floyd" / "Dark Side" / "01 - Time (Official Audio) [320kbps].mp3"
+            song.parent.mkdir(parents=True)
+            song.write_bytes(b"mp3")
+
+            row = {"artist": "Unknown Artist", "title": "01 - Time (Official Audio)", "local_path": str(song)}
+            artist, title = tag_fixer.guess_from_row_and_path(row)
+            self.assertEqual(artist, "Pink Floyd")
+            self.assertEqual(title, "Time")
+
+    def test_lookup_acoustid_parses_best_recording(self):
+        payload = {
+            "status": "ok",
+            "results": [
+                {
+                    "score": 0.94,
+                    "recordings": [
+                        {
+                            "title": "Sultans of Swing",
+                            "artists": [{"name": "Dire Straits"}],
+                            "releasegroups": [{"title": "Dire Straits"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value = io.BytesIO(json.dumps(payload).encode("utf-8"))
+        with mock.patch.object(tag_fixer, "_fpcalc_compressed", return_value=(348, "AQAA...")), \
+             mock.patch("urllib.request.urlopen", return_value=fake_resp):
+            res = tag_fixer.lookup_acoustid("song.mp3", "test-key")
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res["artist"], "Dire Straits")
+        self.assertEqual(res["title"], "Sultans of Swing")
+        self.assertEqual(res["album"], "Dire Straits")
+        self.assertEqual(res["source"], "AcoustID")
+
+    def test_plan_fixes_uses_acoustid_and_swapped_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f1 = root / "Track 01.mp3"
+            f2 = root / "Bohemian Rhapsody - Queen.mp3"
+            f1.write_bytes(b"a")
+            f2.write_bytes(b"b")
+
+            rows = [
+                {"id": 1, "artist": "Unknown", "title": "Track 01", "local_path": str(f1)},
+                {"id": 2, "artist": "Bohemian Rhapsody", "title": "Queen", "local_path": str(f2)},
+            ]
+
+            def fake_aid(path, key):
+                if Path(path).name == "Track 01.mp3":
+                    return {
+                        "artist": "Legião Urbana",
+                        "title": "Tempo Perdido",
+                        "album": "Dois",
+                        "year": "1986",
+                        "genre": "",
+                        "track_number": "",
+                        "cover_url": "",
+                        "source": "AcoustID",
+                        "score": 0.95,
+                    }
+                return None
+
+            def fake_online(artist, title):
+                if artist == "Queen" and title == "Bohemian Rhapsody":
+                    return {
+                        "artist": "Queen",
+                        "title": "Bohemian Rhapsody",
+                        "album": "A Night at the Opera",
+                        "year": "1975",
+                        "genre": "Rock",
+                        "track_number": "11",
+                        "cover_url": "",
+                        "source": "iTunes",
+                    }
+                if artist == "Legião Urbana" and title == "Tempo Perdido":
+                    return {
+                        "artist": "Legião Urbana",
+                        "title": "Tempo Perdido",
+                        "album": "Dois",
+                        "year": "1986",
+                        "genre": "Rock",
+                        "track_number": "4",
+                        "cover_url": "",
+                        "source": "iTunes",
+                    }
+                return None
+
+            with mock.patch.object(tag_fixer, "lookup_acoustid", side_effect=fake_aid), \
+                 mock.patch.object(tag_lookup, "lookup_metadata", side_effect=fake_online):
+                props = tag_fixer.plan_fixes(rows, acoustid_key="k", use_acoustid=True, use_online=True)
+
+            self.assertEqual(len(props), 2)
+            self.assertEqual(props[0]["new_artist"], "Legião Urbana")
+            self.assertEqual(props[0]["new_title"], "Tempo Perdido")
+            self.assertEqual(props[0]["new_genre"], "Rock")
+            self.assertEqual(props[0]["new_filename"], "Legião Urbana - Tempo Perdido.mp3")
+            self.assertEqual(props[0]["source"], "AcoustID")
+
+            self.assertEqual(props[1]["new_artist"], "Queen")
+            self.assertEqual(props[1]["new_title"], "Bohemian Rhapsody")
+            self.assertEqual(props[1]["new_filename"], "Queen - Bohemian Rhapsody.mp3")
+
+    def test_apply_fixes_writes_tags_renames_and_updates_db(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f1 = root / "Track 01.mp3"
+            f1.write_bytes(b"audio")
+            lib = Library(str(root / "lib.db"))
+            with lib.tx():
+                tid = lib.upsert_track("Unknown", "Track 01", local_path=str(f1))
+
+            prop = {
+                "track_id": tid,
+                "local_path": str(f1),
+                "new_artist": "Dire Straits",
+                "new_title": "Sultans of Swing",
+                "new_album": "Dire Straits",
+                "new_year": "1978",
+                "new_genre": "Rock",
+                "new_track_number": "6",
+                "cover_url": "",
+                "new_filename": "Dire Straits - Sultans of Swing.mp3",
+            }
+            with mock.patch.object(tag_fixer, "_write_tags_overwrite", return_value=True):
+                res = tag_fixer.apply_fixes(lib, [prop], write_tags=True, rename_files=True, fetch_cover=False)
+
+            row = lib.conn.execute("SELECT artist, title, local_path FROM tracks WHERE id=?", (tid,)).fetchone()
+            lib.close()
+
+            self.assertEqual(res["applied"], 1)
+            self.assertEqual(res["tags_written"], 1)
+            self.assertEqual(res["renamed"], 1)
+            self.assertEqual(res["failed"], [])
+            self.assertEqual(row["artist"], "Dire Straits")
+            self.assertEqual(row["title"], "Sultans of Swing")
+            expected = root / "Dire Straits - Sultans of Swing.mp3"
+            self.assertTrue(expected.is_file())
+            self.assertEqual(Path(row["local_path"]), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
