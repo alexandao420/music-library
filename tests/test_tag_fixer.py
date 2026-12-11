@@ -184,6 +184,10 @@ class TestTagFixer(unittest.TestCase):
             expected = root / "Dire Straits - Sultans of Swing.mp3"
             self.assertTrue(expected.is_file())
             self.assertEqual(Path(row["local_path"]), expected)
+            self.assertEqual(len(res["details"]), 1)
+            summary = tag_fixer.format_fix_summary(res)
+            self.assertIn("Updated in library: 1", summary)
+            self.assertIn("Dire Straits - Sultans of Swing", summary)
 
 
 if __name__ == "__main__":

@@ -384,6 +384,7 @@ def apply_fixes(
     renamed = 0
     tags_written = 0
     failed: list[tuple[str, str]] = []
+    details: list[dict] = []
     total = len(proposals)
 
     for idx, prop in enumerate(proposals, 1):
@@ -397,6 +398,8 @@ def apply_fixes(
             continue
 
         new_path = cur_path
+        did_tag = False
+        did_rename = False
         try:
             if write_tags:
                 cover = None
@@ -404,6 +407,7 @@ def apply_fixes(
                     cover = tag_lookup._get_bytes(prop["cover_url"])
                 if _write_tags_overwrite(cur_path, prop, cover):
                     tags_written += 1
+                    did_tag = True
 
             if rename_files and prop.get("new_filename") and prop["new_filename"] != cur_path.name:
                 target = _unique_target(cur_path.with_name(prop["new_filename"]), cur_path)
@@ -411,6 +415,7 @@ def apply_fixes(
                     cur_path.rename(target)
                     new_path = target
                     renamed += 1
+                    did_rename = True
 
             updates = {"artist": prop["new_artist"], "title": prop["new_title"], "local_path": str(new_path)}
             new_key = normalize.track_key(prop["new_artist"], prop["new_title"])
@@ -436,6 +441,20 @@ def apply_fixes(
                     (*updates.values(), prop["track_id"]),
                 )
             applied += 1
+            details.append(
+                {
+                    "track_id": prop["track_id"],
+                    "cur_artist": prop.get("cur_artist", ""),
+                    "cur_title": prop.get("cur_title", ""),
+                    "new_artist": prop.get("new_artist", ""),
+                    "new_title": prop.get("new_title", ""),
+                    "cur_filename": cur_path.name,
+                    "new_filename": new_path.name,
+                    "source": prop.get("source", ""),
+                    "tagged": did_tag,
+                    "renamed": did_rename,
+                }
+            )
         except (OSError, sqlite3.Error, Exception) as exc:
             failed.append((cur_path.name, str(exc)))
 
@@ -444,4 +463,40 @@ def apply_fixes(
         "renamed": renamed,
         "tags_written": tags_written,
         "failed": failed,
+        "details": details,
+        "cancelled": bool(cancel is not None and cancel.is_set()),
     }
+
+
+def format_fix_summary(res: dict) -> str:
+    """Format a human-readable summary of applied tag and filename fixes."""
+    lines = [
+        f"Updated in library: {res.get('applied', 0)}",
+        f"Tags written to files: {res.get('tags_written', 0)}",
+        f"Files renamed: {res.get('renamed', 0)}",
+    ]
+    if res.get("cancelled"):
+        lines.append("(Operation was cancelled before finishing all selected tracks.)")
+    details = res.get("details") or []
+    if details:
+        lines.append("")
+        lines.append("Changes applied:")
+        for d in details:
+            before = f"{d.get('cur_artist') or '?'} - {d.get('cur_title') or '?'}"
+            after = f"{d.get('new_artist') or '?'} - {d.get('new_title') or '?'}"
+            notes = []
+            if d.get("tagged"):
+                notes.append("tags")
+            if d.get("renamed"):
+                notes.append(f"renamed -> {d.get('new_filename')}")
+            if d.get("source"):
+                notes.append(d["source"])
+            suffix = f" [{' | '.join(notes)}]" if notes else ""
+            lines.append(f"• {before}  →  {after}{suffix}")
+    failed = res.get("failed") or []
+    if failed:
+        lines.append("")
+        lines.append(f"Failed ({len(failed)}):")
+        for name, err in failed:
+            lines.append(f"• {name}: {err}")
+    return "\n".join(lines)

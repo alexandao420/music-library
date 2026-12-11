@@ -3,7 +3,8 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from .. import fingerprint, tag_fixer
+from .. import fingerprint, tag_fixer, theme
+from ..db import Library
 
 
 class FixTagsDialog:
@@ -157,17 +158,28 @@ class FixTagsDialog:
             def on_prog(i, n, name):
                 self.win.after(0, lambda i=i, n=n, name=name: self.status_var.set(f"Analyzing {i}/{n}: {name}"))
 
-            props = tag_fixer.plan_fixes(
-                rows,
-                acoustid_key=api_key,
-                use_acoustid=use_aid,
-                use_online=use_on,
-                on_progress=on_prog,
-                cancel=cancel,
-            )
+            try:
+                props = tag_fixer.plan_fixes(
+                    rows,
+                    acoustid_key=api_key,
+                    use_acoustid=use_aid,
+                    use_online=use_on,
+                    on_progress=on_prog,
+                    cancel=cancel,
+                )
+            except Exception as exc:
+                self.win.after(0, lambda exc=exc: self._worker_error("Analyze failed", exc))
+                return
             self.win.after(0, lambda: self._finish_analyze(props, cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _worker_error(self, title: str, exc: Exception):
+        if not self.win.winfo_exists():
+            return
+        self._set_busy(False)
+        self.status_var.set(f"{title}: {exc}")
+        messagebox.showerror(title, str(exc), parent=self.win)
 
     def _finish_analyze(self, props, cancelled: bool):
         if not self.win.winfo_exists():
@@ -228,19 +240,28 @@ class FixTagsDialog:
         fetch_cover = self.cover_var.get()
         cancel = self._cancel
 
+        db_path = self.app.db_path
+
         def worker():
             def on_prog(i, n, name):
                 self.win.after(0, lambda i=i, n=n, name=name: self.status_var.set(f"Applying {i}/{n}: {name}"))
 
-            res = tag_fixer.apply_fixes(
-                self.app.lib,
-                chosen,
-                write_tags=write_tags,
-                rename_files=rename_files,
-                fetch_cover=fetch_cover,
-                on_progress=on_prog,
-                cancel=cancel,
-            )
+            lib = Library(db_path)
+            try:
+                res = tag_fixer.apply_fixes(
+                    lib,
+                    chosen,
+                    write_tags=write_tags,
+                    rename_files=rename_files,
+                    fetch_cover=fetch_cover,
+                    on_progress=on_prog,
+                    cancel=cancel,
+                )
+            except Exception as exc:
+                self.win.after(0, lambda exc=exc: self._worker_error("Apply failed", exc))
+                return
+            finally:
+                lib.close()
             self.win.after(0, lambda: self._finish_apply(res))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -248,16 +269,63 @@ class FixTagsDialog:
     def _finish_apply(self, res: dict):
         if not self.win.winfo_exists():
             return
+        done_ids = {d.get("track_id") for d in res.get("details") or []}
+        if done_ids:
+            remaining = []
+            for p in self.proposals:
+                if p["track_id"] not in done_ids:
+                    remaining.append(p)
+            self.proposals = remaining
+            self.tree.delete(*self.tree.get_children())
+            self.selected = {}
+            for idx, p in enumerate(self.proposals):
+                iid = str(idx)
+                self.selected[iid] = True
+                cur_meta = f"{p['cur_artist'] or '?'} - {p['cur_title'] or '?'}"
+                new_meta = f"{p['new_artist'] or '?'} - {p['new_title'] or '?'}"
+                alb_yr = p["new_album"] + (f" ({p['new_year']})" if p["new_year"] else "")
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=iid,
+                    values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], p["source"]),
+                )
+
         self._set_busy(False)
         self.app.refresh()
         self.app.show_detail()
-        msg = (
-            f"Updated {res['applied']} track(s) in library.\n"
-            f"Tags written: {res['tags_written']}\n"
-            f"Files renamed: {res['renamed']}"
+        summary_line = f"Fixed {res['applied']} track(s): {res['tags_written']} tagged, {res['renamed']} renamed."
+        self.status_var.set(summary_line)
+        self.app.status.set(summary_line)
+        self._show_summary(tag_fixer.format_fix_summary(res))
+
+    def _show_summary(self, summary_text: str):
+        p = self.app.p
+        dlg = self.app._toplevel("Fix tags & filenames — Summary", "760x480")
+        dlg.transient(self.win)
+        ttk.Label(dlg, text="Changes completed", style="Title.TLabel", padding=(12, 10, 12, 4)).pack(anchor="w")
+        wrap = ttk.Frame(dlg, padding=(12, 4, 12, 8))
+        wrap.pack(fill="both", expand=True)
+        txt = tk.Text(
+            wrap,
+            wrap="word",
+            bg=p["surface"],
+            fg=p["fg"],
+            insertbackground=p["fg"],
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=p["border"],
+            font=theme.FONT,
+            padx=10,
+            pady=8,
         )
-        if res["failed"]:
-            sample = "\n".join(f"• {name}: {err}" for name, err in res["failed"][:8])
-            msg += f"\n\nFailed ({len(res['failed'])}):\n{sample}"
-        self.status_var.set(f"Done: {res['applied']} updated, {res['renamed']} renamed.")
-        messagebox.showinfo("Fix tags & filenames", msg, parent=self.win)
+        sb = ttk.Scrollbar(wrap, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.insert("1.0", summary_text)
+        txt.configure(state="disabled")
+        txt.pack(side="left", fill="both", expand=True)
+        sb.pack(side="left", fill="y")
+        ttk.Button(dlg, text="OK", style="Accent.TButton", command=dlg.destroy).pack(pady=(0, 12))
+        dlg.lift()
+        dlg.focus_force()
+        dlg.grab_set()
