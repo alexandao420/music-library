@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .. import backup
 from .. import dedupe as dd
-from .. import files, importers, stats, tags
+from .. import files, importers, stats, tag_lookup, tags
 from .common import FILE_CHECK_EVERY, _fmt, _import_summary
 
 
@@ -248,3 +248,39 @@ class LibraryTools:
             return messagebox.showinfo("Backup", "No database file to back up yet.")
         self.status.set(f"Backup saved to {out}")
         messagebox.showinfo("Backup", f"Database backup saved to:\n{out}")
+
+    def autofill_tags(self, rows=None):
+        sel = [r for r in (rows if rows is not None else self._selected_rows()) if r["local_path"]]
+        if sel:
+            use_sel = messagebox.askyesnocancel(
+                "Auto-fill tags & covers",
+                f"Look up missing album, year, genre and cover art online for the {len(sel)} selected song(s)?\n\n"
+                "Yes = Selected songs only\nNo = All local songs missing tags\nCancel = Abort",
+            )
+            if use_sel is None:
+                return
+            target_rows = sel if use_sel else None
+        else:
+            if not messagebox.askyesno(
+                "Auto-fill tags & covers",
+                "Look up missing album, year, genre and cover art online for local songs missing tags?\n"
+                "(Existing tags and covers are kept; a database backup will be created first.)",
+            ):
+                return
+            target_rows = None
+
+        self.run_bg(
+            "Auto-filling tags & covers",
+            lambda lib, job: tag_lookup.format_autofill_summary(
+                tag_lookup.autofill_library_tags(
+                    lib,
+                    rows=target_rows,
+                    overwrite=False,
+                    fetch_cover=True,
+                    progress=job,
+                    on_count=job.count,
+                    cancel=job.cancel,
+                )
+            ),
+            cancellable=True,
+        )
