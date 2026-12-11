@@ -255,6 +255,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_separator()
         m.add_command(label="Scan folder...", command=self.scan)
         m.add_command(label="Export .m3u...", command=self.export_m3u)
+        m.add_command(label="Export .m3u8 (relative paths)...", command=self.export_m3u8)
         m.add_separator()
         m.add_command(label="Quit", command=self._close)
         m = menu("Playlists")

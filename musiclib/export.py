@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 
@@ -15,15 +16,32 @@ def playlist_rows(lib, name, smart=None):
     return []
 
 
-def export_m3u(lib, playlist, out, smart=None):
-    """Write an .m3u of the playlist's local files; returns (written, skipped). `smart`: as in playlist_rows."""
+def _rel_or_abs(track_path: str, base_dir: Path) -> str:
+    try:
+        return os.path.relpath(os.path.abspath(track_path), start=str(base_dir.resolve()))
+    except ValueError:
+        # Different drive letters on Windows: cannot make relative, keep original path.
+        return track_path
+
+
+def export_m3u(lib, playlist, out, smart=None, relative=False):
+    """Write an .m3u / .m3u8 of the playlist's local files; returns (written, skipped)."""
+    out_path = Path(out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     rows = playlist_rows(lib, playlist, smart)
     lines, skipped = ["#EXTM3U"], 0
     for r in rows:
         if not r["local_path"]:
             skipped += 1
             continue
-        lines.append(f"#EXTINF:{int(r['duration'] or -1)},{r['artist']} - {r['title']}")
-        lines.append(r["local_path"])
-    Path(out).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        label = f"{r['artist']} - {r['title']}" if r["artist"] else r["title"]
+        lines.append(f"#EXTINF:{int(r['duration'] or -1)},{label}")
+        path_str = _rel_or_abs(r["local_path"], out_path.parent) if relative else r["local_path"]
+        lines.append(path_str)
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return len(lines) // 2, skipped
+
+
+def export_m3u8(lib, playlist, out, smart=None, relative=True):
+    """Write a UTF-8 .m3u8 playlist (relative paths by default for portable devices)."""
+    return export_m3u(lib, playlist, out, smart=smart, relative=relative)

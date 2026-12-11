@@ -170,13 +170,25 @@ class Sharing:
             return
         self.run_bg("Posting to Discord", lambda lib, log: f"Sent {share.post(hook, messages)} message(s).")
 
-    def export_m3u(self, name=None, smart=None):
+    def export_m3u(self, name=None, smart=None, relative=False, default_ext=".m3u"):
         """Export playlist `name` (a smart playlist if `smart`), else the one in the Playlist box."""
         if name is None:
             name, smart = self._chosen_list()
         if not name:
             return messagebox.showinfo("Export", "Choose a playlist first.")
-        out = filedialog.asksaveasfilename(defaultextension=".m3u", initialfile=f"{name}.m3u")
+        filetypes = [("UTF-8 Playlist (.m3u8)", "*.m3u8"), ("M3U Playlist (.m3u)", "*.m3u")]
+        if default_ext == ".m3u":
+            filetypes.reverse()
+        out = filedialog.asksaveasfilename(
+            defaultextension=default_ext,
+            initialfile=f"{name}{default_ext}",
+            filetypes=filetypes,
+        )
         if out:
-            w, s = export.export_m3u(self.lib, name, out, smart)
+            use_rel = relative or out.lower().endswith(".m3u8")
+            w, s = export.export_m3u(self.lib, name, out, smart, relative=use_rel)
             messagebox.showinfo("Export", f"Wrote {w} tracks ({s} skipped without files).")
+
+    def export_m3u8(self, name=None, smart=None):
+        """Export playlist as UTF-8 .m3u8 with relative paths for portable players."""
+        return self.export_m3u(name=name, smart=smart, relative=True, default_ext=".m3u8")
