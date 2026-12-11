@@ -47,9 +47,15 @@ def _import_summary(r, kind):
     got, want = r.get("tracks") or 0, r.get("expected") or 0
     text = f"Imported '{r.get('playlist')}': {got} of {want} songs." if want else f"Imported '{r.get('playlist')}': {got} songs."
     if kind == "spotify" and want and got < want:
-        text += ("\n\nSpotify only hands over the first ~30 songs of a playlist on a plain page read; the rest is read "
-                 "with a hidden Edge window through the 'playwright' package.\nInstall it (pip install playwright) and "
-                 "make sure Microsoft Edge is installed, then import this playlist again.")
+        err = r.get("browser_error")
+        if err:
+            text += (f"\n\nSpotify only hands over the first ~30 songs on a plain page read, and reading the rest in "
+                     f"a hidden browser failed:\n{err}\n\nIf Playwright is already installed, try running:\n"
+                     f"python -m playwright install chromium")
+        else:
+            text += ("\n\nSpotify only hands over the first ~30 songs of a playlist on a plain page read; the rest is read "
+                     "with a hidden Edge window through the 'playwright' package.\nInstall it (pip install playwright) and "
+                     "make sure Microsoft Edge is installed, then import this playlist again.")
     return text
 
 

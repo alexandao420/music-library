@@ -74,7 +74,10 @@ def import_spotify(lib, url) -> dict:
     pl = scrape_playlist_tracks(url)
     name = _free_name(lib, pl["name"], pl["url"])
     n = lib.add_playlist(name, pl["tracks"], url=pl["url"], source="Spotify", owner=pl["owner"])
-    return {"playlist": name, "tracks": n, "expected": pl["total_tracks"]}
+    out = {"playlist": name, "tracks": n, "expected": pl["total_tracks"]}
+    if pl.get("browser_error"):
+        out["browser_error"] = pl["browser_error"]
+    return out
 
 
 def import_spotify_profile(lib, profile_url, on_count=None, cancel=None, log=print) -> dict:

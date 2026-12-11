@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import sys
 
 import requests
 from requests.adapters import HTTPAdapter, Retry
@@ -103,76 +104,145 @@ def scrape_profile(profile_url):
     return {"owner": owner, "total": max(total, len(playlists)), "playlists": playlists}
 
 
-def _scrape_playlist_tracks_in_browser(playlist_url, total_tracks):
+_FIND_SCROLLER_JS = """() => {
+    const isScrollable = el => {
+        if (!el) return false;
+        const oy = getComputedStyle(el).overflowY;
+        return (oy === 'scroll' || oy === 'auto' || oy === 'overlay') &&
+            el.scrollHeight > el.clientHeight + 50;
+    };
+    const tracklist = document.querySelector('[data-testid="playlist-tracklist"]');
+    let cur = tracklist ? tracklist.parentElement : null;
+    while (cur) {
+        if (isScrollable(cur)) return cur;
+        cur = cur.parentElement;
+    }
+    const any = [...document.querySelectorAll('*')].find(el =>
+        isScrollable(el) && el.scrollHeight > el.clientHeight + 150
+    );
+    if (any) return any;
+    const root = document.scrollingElement || document.documentElement;
+    if (root && root.scrollHeight > root.clientHeight + 50) return root;
+    return null;
+}"""
+
+
+def _launch_browser(playwright):
+    candidates = (
+        [{"headless": True, "channel": "msedge"},
+         {"headless": True, "channel": "chrome"},
+         {"headless": True}]
+        if os.name == "nt"
+        else [{"headless": True},
+              {"headless": True, "channel": "msedge"},
+              {"headless": True, "channel": "chrome"}]
+    )
+    last_exc = None
+    for opts in candidates:
+        try:
+            return playwright.chromium.launch(**opts), None
+        except Exception as exc:  # noqa: BLE001 - PlaywrightError / launch failures vary by OS
+            last_exc = exc
+    return None, last_exc
+
+
+def _scrape_playlist_tracks_in_browser(playlist_url, total_tracks, errors=None):
+    def _record(msg):
+        print(msg)
+        if errors is not None:
+            errors.append(msg)
+
     try:
         from playwright.sync_api import Error as PlaywrightError
         from playwright.sync_api import sync_playwright
     except ImportError as exc:
-        print(f"Playwright is unavailable; using only embedded playlist entries: {exc}")
+        _record(f"Playwright is not installed in {sys.executable}: {exc}")
         return []
 
     try:
         with sync_playwright() as playwright:
-            launch_options = {"headless": True}
-            if os.name == "nt":
-                launch_options["channel"] = "msedge"
-            try:
-                browser = playwright.chromium.launch(**launch_options)
-            except PlaywrightError as exc:
-                print(f"Could not launch a browser for the public playlist: {exc}")
+            browser, launch_exc = _launch_browser(playwright)
+            if browser is None:
+                first_line = str(launch_exc).splitlines()[0] if launch_exc else "unknown error"
+                _record(f"Could not launch Edge/Chrome/Chromium via Playwright: {first_line}")
                 return []
 
             try:
-                page = browser.new_page()
+                page = browser.new_page(
+                    viewport={"width": 1280, "height": 900},
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/124.0.0.0 Safari/537.36"
+                    ),
+                )
                 page.goto(
                     playlist_url,
                     wait_until="domcontentloaded",
                     timeout=45000,
                 )
+                # Dismiss cookie consent banner if it appears.
+                try:
+                    consent = page.locator("#onetrust-accept-btn-handler")
+                    if consent.count() > 0 and consent.first.is_visible():
+                        consent.first.click(timeout=3000)
+                except PlaywrightError:
+                    pass
+
                 page.wait_for_selector(
-                    '[data-testid="playlist-tracklist"]',
+                    '[data-testid="playlist-tracklist"], [data-testid="tracklist-row"]',
                     timeout=30000,
                 )
 
-                collected = {}
+                seen_by_url = {}
                 scroll_position = 0
                 max_scroll_steps = min(max(total_tracks + 20, 100), 2000)
+                no_progress_steps = 0
+
                 for _ in range(max_scroll_steps):
                     scroll_info = page.evaluate(
-                        """position => {
-                            const scroller = [...document.querySelectorAll('*')]
-                                .find(element =>
-                                    getComputedStyle(element).overflowY === 'scroll' &&
-                                    element.scrollHeight > element.clientHeight + 150
-                                );
+                        """({position, findScrollerSrc}) => {
+                            const findScroller = eval('(' + findScrollerSrc + ')');
+                            const scroller = findScroller();
                             if (!scroller) return null;
+                            const before = scroller.scrollTop;
                             scroller.scrollTop = position;
                             return {
+                                before,
                                 top: scroller.scrollTop,
                                 height: scroller.clientHeight,
                                 scrollHeight: scroller.scrollHeight
                             };
                         }""",
-                        scroll_position,
+                        {"position": scroll_position, "findScrollerSrc": _FIND_SCROLLER_JS},
                     )
                     if not scroll_info:
+                        if scroll_position == 0:
+                            _record("Spotify page loaded, but no scrollable tracklist container was found.")
                         break
+
+                    if scroll_position > 0 and scroll_info["top"] == scroll_info["before"]:
+                        try:
+                            page.mouse.move(640, 450)
+                            page.mouse.wheel(0, 600)
+                        except PlaywrightError:
+                            pass
 
                     page.wait_for_timeout(350)
                     rows = page.locator(
-                        '[data-testid="playlist-tracklist"] '
-                        '[data-testid="tracklist-row"]'
+                        '[data-testid="playlist-tracklist"] [data-testid="tracklist-row"], '
+                        '[data-testid="playlist-tracklist"] [role="row"]'
                     )
                     visible_tracks = rows.evaluate_all(
                         """rows => rows.map(row => {
                             const links = [...row.querySelectorAll('a')];
                             const titleLink = links.find(link =>
-                                /\\/(track|episode)\\//.test(link.href)
+                                /\/(track|episode)\//.test(link.href)
                             );
                             if (!titleLink) return null;
-                            const index = row.innerText.trim().match(/^\\s*(\\d+)/);
+                            const index = row.innerText.trim().match(/^\s*(\d+)/);
                             const artists = links
-                                .filter(link => /\\/(artist|show)\\//.test(link.href))
+                                .filter(link => /\/(artist|show)\//.test(link.href))
                                 .map(link => link.innerText.trim())
                                 .filter(Boolean);
                             return {
@@ -183,62 +253,76 @@ def _scrape_playlist_tracks_in_browser(playlist_url, total_tracks):
                             };
                         }).filter(Boolean)"""
                     )
+                    prev_count = len(seen_by_url)
                     for track in visible_tracks:
-                        position = track["position"]
-                        if position is None:
-                            position = max(collected, default=0) + 1
-                        collected[position] = {
-                            "title": track["title"],
-                            "artist": track["artist"],
-                            "url": track["url"],
-                        }
+                        url = track["url"]
+                        if not url:
+                            continue
+                        pos = track["position"]
+                        sort_key = (0, pos) if pos is not None else (1, len(seen_by_url))
+                        if url not in seen_by_url or (
+                            pos is not None and seen_by_url[url][0][0] == 1
+                        ):
+                            seen_by_url[url] = (
+                                sort_key,
+                                {
+                                    "title": track["title"],
+                                    "artist": track["artist"],
+                                    "url": url,
+                                },
+                            )
 
-                    if len(collected) >= total_tracks:
+                    if len(seen_by_url) >= total_tracks:
                         break
+
+                    if len(seen_by_url) == prev_count:
+                        no_progress_steps += 1
+                    else:
+                        no_progress_steps = 0
 
                     if (
                         scroll_info["top"] + scroll_info["height"]
                         >= scroll_info["scrollHeight"] - 5
                     ):
-                        before_count = len(collected)
+                        before_count = len(seen_by_url)
                         page.wait_for_timeout(900)
                         latest_info = page.evaluate(
-                            """() => {
-                                const scroller = [...document.querySelectorAll('*')]
-                                    .find(element =>
-                                        getComputedStyle(element).overflowY === 'scroll' &&
-                                        element.scrollHeight > element.clientHeight + 150
-                                    );
+                            """findScrollerSrc => {
+                                const findScroller = eval('(' + findScrollerSrc + ')');
+                                const scroller = findScroller();
                                 return scroller ? {
                                     top: scroller.scrollTop,
                                     height: scroller.clientHeight,
                                     scrollHeight: scroller.scrollHeight
                                 } : null;
-                            }"""
+                            }""",
+                            _FIND_SCROLLER_JS,
                         )
                         if (
                             latest_info
                             and latest_info["top"] + latest_info["height"]
                             >= latest_info["scrollHeight"] - 5
-                            and len(collected) == before_count
+                            and len(seen_by_url) == before_count
                         ):
                             break
                         if latest_info:
                             scroll_position = latest_info["top"] + 550
                             continue
+                    elif no_progress_steps >= 15:
+                        break
 
                     scroll_position += 550
 
                 return [
-                    collected[position]
-                    for position in sorted(collected)
+                    entry[1]
+                    for entry in sorted(seen_by_url.values(), key=lambda item: item[0])
                 ]
             finally:
                 browser.close()
     except PlaywrightError as exc:
-        print(f"Could not read the full public Spotify playlist in a browser: {exc}")
+        first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        _record(f"Could not read the full public Spotify playlist in a browser: {first_line}")
         return []
-
 
 def _item_track(item_type, item_id, title, artist, seconds=None):
     track = {"title": title, "artist": artist, "url": f"https://open.spotify.com/{item_type}/{item_id}"}
@@ -322,20 +406,25 @@ def scrape_playlist_tracks(playlist_url):
             tracks.append(track)
 
     total_tracks = content.get("totalCount", len(content_items))
+    browser_errors = []
     if isinstance(total_tracks, int) and len(tracks) < total_tracks:
         browser_tracks = _scrape_playlist_tracks_in_browser(
             playlist_url,
             total_tracks,
+            errors=browser_errors,
         )
         if len(browser_tracks) > len(tracks):
             tracks = browser_tracks
 
-    return {
+    result = {
         "name": playlist.get("name", "Unknown Playlist"),
         "url": playlist_url,
         "owner": owner,
         "tracks": tracks,
         "total_tracks": total_tracks,
     }
+    if browser_errors:
+        result["browser_error"] = browser_errors[0]
+    return result
 
 
