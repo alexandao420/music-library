@@ -231,4 +231,8 @@ class LibraryTools:
     def edit_tags(self):
         from .tag_editor import open_tag_editor
         open_tag_editor(self, self._selected_rows())
-        
+
+    def organize_files(self, rows=None):
+        from .organizer_dialog import open_organizer_dialog
+
+        open_organizer_dialog(self, rows=rows)
