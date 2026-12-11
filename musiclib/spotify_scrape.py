@@ -231,7 +231,8 @@ def _scrape_playlist_tracks_in_browser(playlist_url, total_tracks, errors=None):
                     page.wait_for_timeout(350)
                     rows = page.locator(
                         '[data-testid="playlist-tracklist"] [data-testid="tracklist-row"], '
-                        '[data-testid="playlist-tracklist"] [role="row"]'
+                        '[data-testid="playlist-tracklist"] [role="row"], '
+                        '[data-testid="tracklist-row"]'
                     )
                     visible_tracks = rows.evaluate_all(
                         """rows => rows.map(row => {
@@ -375,41 +376,79 @@ def _parse_item(item):
     return _item_track(item_type, item_id, title, artist, ms / 1000.0 if isinstance(ms, (int, float)) else None)
 
 
+def _parse_album_item(item, fallback_artist=""):
+    """Parse one track entry from a Spotify album's tracksV2 / tracks list."""
+    parsed = _parse_item(item)
+    if parsed:
+        if not parsed.get("artist") and fallback_artist:
+            parsed["artist"] = fallback_artist
+        return parsed
+
+    t = item.get("track") if isinstance(item.get("track"), dict) else item
+    if not isinstance(t, dict):
+        return None
+    uri = t.get("uri", "")
+    item_type = uri.split(":")[1] if ":" in uri else "track"
+    item_id = uri.split(":")[-1] if uri else ""
+    title = (t.get("name") or "").strip()
+    if item_type not in {"track", "episode"} or not title or not item_id:
+        return None
+    artist_items = (t.get("artists") or {}).get("items", []) if isinstance(t.get("artists"), dict) else []
+    artist = ", ".join(
+        (a.get("profile") or {}).get("name", "") for a in artist_items if isinstance(a, dict)
+    ).strip() or fallback_artist
+    dur = t.get("duration") or t.get("trackDuration") or {}
+    ms = dur.get("totalMilliseconds") if isinstance(dur, dict) else None
+    return _item_track(item_type, item_id, title, artist, ms / 1000.0 if isinstance(ms, (int, float)) else None)
+
+
 def scrape_playlist_tracks(playlist_url):
-    """Return public track and episode metadata embedded in a Spotify playlist page."""
-    playlist_url = re.sub(r"[?#].*$", "", playlist_url.strip()).rstrip("/")
+    """Return public track and episode metadata embedded in a Spotify playlist or album page."""
+    raw_url = re.sub(r"[?#].*$", "", playlist_url.strip()).rstrip("/")
     match = re.fullmatch(
-        r"https?://open\.spotify\.com/playlist/([^/]+)",
-        playlist_url,
+        r"https?://open\.spotify\.com/(?:intl-[a-z-]+/)?(playlist|album)/([^/]+)",
+        raw_url,
         re.IGNORECASE,
     )
     if not match:
-        raise ValueError("Invalid Spotify playlist URL")
+        raise ValueError("Invalid Spotify playlist or album URL")
 
-    playlist_id = match.group(1)
-    state = _extract_spotify_initial_state(_fetch_spotify_page(playlist_url))
+    kind = match.group(1).lower()
+    entity_id = match.group(2)
+    clean_url = f"https://open.spotify.com/{kind}/{entity_id}"
+    state = _extract_spotify_initial_state(_fetch_spotify_page(clean_url))
     entities = state.get("entities", {}).get("items", {})
-    playlist = entities.get(f"spotify:playlist:{playlist_id}", {})
-    content = playlist.get("content", {})
-    owner = (
-        playlist.get("ownerV2", {})
-        .get("data", {})
-        .get("name", "")
-    )
-    content = playlist.get("content", {})
-    content_items = content.get("items", [])
-    tracks = []
 
-    for item in content_items:
-        track = _parse_item(item)
-        if track:
-            tracks.append(track)
+    if kind == "album":
+        album = entities.get(f"spotify:album:{entity_id}") or next(
+            (v for k, v in entities.items() if k.startswith("spotify:album:")),
+            {},
+        )
+        artist_items = (album.get("artists") or {}).get("items", []) if isinstance(album.get("artists"), dict) else []
+        owner = ", ".join(
+            (a.get("profile") or {}).get("name", "") for a in artist_items if isinstance(a, dict)
+        ).strip()
+        content = album.get("tracksV2") or album.get("tracks") or {}
+        content_items = content.get("items", [])
+        tracks = [t for item in content_items if (t := _parse_album_item(item, fallback_artist=owner))]
+        name = album.get("name", "Unknown Album")
+    else:
+        playlist = entities.get(f"spotify:playlist:{entity_id}", {})
+        content = playlist.get("content", {})
+        owner = (
+            playlist.get("ownerV2", {})
+            .get("data", {})
+            .get("name", "")
+        )
+        content_items = content.get("items", [])
+        tracks = [t for item in content_items if (t := _parse_item(item))]
+        name = playlist.get("name", "Unknown Playlist")
 
     total_tracks = content.get("totalCount", len(content_items))
     browser_errors = []
     if isinstance(total_tracks, int) and len(tracks) < total_tracks:
         browser_tracks = _scrape_playlist_tracks_in_browser(
-            playlist_url,
+            clean_url,
             total_tracks,
             errors=browser_errors,
         )
@@ -417,8 +456,8 @@ def scrape_playlist_tracks(playlist_url):
             tracks = browser_tracks
 
     result = {
-        "name": playlist.get("name", "Unknown Playlist"),
-        "url": playlist_url,
+        "name": name,
+        "url": clean_url,
         "owner": owner,
         "tracks": tracks,
         "total_tracks": total_tracks,

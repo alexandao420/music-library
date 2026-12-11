@@ -140,5 +140,49 @@ class TestSpotifyScrape(unittest.TestCase):
                 lib.close()
 
 
+    def test_scrape_album_url_and_intl_prefix(self):
+        state = {
+            "entities": {
+                "items": {
+                    "spotify:album:alb999": {
+                        "name": "Construção",
+                        "artists": {"items": [{"profile": {"name": "Chico Buarque"}}]},
+                        "tracksV2": {
+                            "totalCount": 2,
+                            "items": [
+                                {
+                                    "track": {
+                                        "uri": "spotify:track:t1",
+                                        "name": "Deus lhe pague",
+                                        "artists": {"items": [{"profile": {"name": "Chico Buarque"}}]},
+                                        "duration": {"totalMilliseconds": 200000},
+                                    }
+                                },
+                                {
+                                    "track": {
+                                        "uri": "spotify:track:t2",
+                                        "name": "Cotidiano",
+                                        "artists": {"items": []},
+                                        "duration": {"totalMilliseconds": 170000},
+                                    }
+                                },
+                            ],
+                        },
+                    }
+                }
+            }
+        }
+        encoded = base64.b64encode(json.dumps(state).encode("utf-8")).decode("ascii")
+        html = f'<script id="initialState" type="text/plain">{encoded}</script>'
+        with mock.patch.object(spotify_scrape, "_fetch_spotify_page", return_value=html):
+            res = spotify_scrape.scrape_playlist_tracks("https://open.spotify.com/intl-pt/album/alb999?si=abc")
+
+        self.assertEqual(res["name"], "Construção")
+        self.assertEqual(res["owner"], "Chico Buarque")
+        self.assertEqual(res["url"], "https://open.spotify.com/album/alb999")
+        self.assertEqual(len(res["tracks"]), 2)
+        self.assertEqual(res["tracks"][0]["title"], "Deus lhe pague")
+        self.assertEqual(res["tracks"][1]["artist"], "Chico Buarque")
+
 if __name__ == "__main__":
     unittest.main()

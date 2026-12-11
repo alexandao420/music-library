@@ -18,7 +18,8 @@ class LibraryTools:
     """Methods of gui.App for this part of the window; they run on the App and share its state."""
 
     def import_url(self, kind):
-        url = simpledialog.askstring("Import", f"Paste a public {kind.title()} playlist URL:")
+        what = "playlist or album" if kind == "spotify" else "playlist"
+        url = simpledialog.askstring("Import", f"Paste a public {kind.title()} {what} URL:")
         if url:
             fn = importers.import_spotify if kind == "spotify" else importers.import_youtube
             self.run_bg(f"Importing {kind}", lambda lib, log: _import_summary(fn(lib, url.strip()), kind))
