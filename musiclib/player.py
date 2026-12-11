@@ -441,7 +441,7 @@ class Player:
         try:
             if backend == "vlc":
                 inst, mp = self._vlc()
-                media = inst.media_new(str(path))
+                media = inst.media_new_path(os.fspath(path)) if hasattr(inst, "media_new_path") else inst.media_new(str(path))
                 if start > 0:
                     media.add_option(f"start-time={start:.3f}")
                 mp.set_media(media)
