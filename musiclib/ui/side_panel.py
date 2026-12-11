@@ -52,10 +52,11 @@ class SidePanel:
         except Exception:
             return None, "The cover in this file could not be read"
 
-    def _update_preview(self):
+    def _update_preview(self, row=None):
         """Shows the selected song's cover; with no single selection, the one that is playing."""
-        sel = self._selected_rows() if len(self.tree.selection()) == 1 else []
-        row = sel[0] if sel else self.player.current
+        if row is None:
+            sel = self._selected_rows() if len(self.tree.selection()) == 1 else []
+            row = sel[0] if sel else self.player.current
         self._preview_row = row
         if row is None:
             img, text = None, "Select a song to preview its cover"

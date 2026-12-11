@@ -269,13 +269,16 @@ class MainArea:
             m = [x for x in m if self._owner_match(x[1])] or m
         return m
 
-    def show_detail(self):
-        self._update_preview()
-        sel = self.tree.selection()
-        if len(sel) != 1:
-            self.detail.set("")
-            return
-        tid = int(sel[0])
+    def show_detail(self, row=None):
+        self._update_preview(row)
+        if row is not None:
+            tid = int(row["id"])
+        else:
+            sel = self.tree.selection()
+            if len(sel) != 1:
+                self.detail.set("")
+                return
+            tid = int(sel[0])
         m = self.membership.get(tid, [])
         r = self.lib.conn.execute("SELECT play_count,last_played,duration FROM tracks WHERE id=?", (tid,)).fetchone()
         bits = []
@@ -294,6 +297,19 @@ class MainArea:
     def _selected_rows(self):
         """The selected songs as the library has them now, in list order (read a few hundred at a time: all of a
         big library can be selected)."""
+        cur_view = self.view.get() if hasattr(self, "view") else "songs"
+        if cur_view == "artists" and hasattr(self, "artists_page"):
+            rows = self.artists_page._selected_rows()
+            if rows:
+                return rows
+            sel = self.artists_page.tree.selection()
+            return list(self.artists_page._node_tracks.get(sel[0], [])) if sel else []
+        if cur_view == "albums" and hasattr(self, "albums_page"):
+            rows = self.albums_page._selected_rows()
+            if rows:
+                return rows
+            sel = self.albums_page.tree.selection()
+            return list(self.albums_page._node_tracks.get(sel[0], [])) if sel else []
         ids = [int(i) for i in self.tree.selection()]
         found = {}
         for k in range(0, len(ids), 500):

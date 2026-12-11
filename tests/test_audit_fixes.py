@@ -22,6 +22,8 @@ for sub in ("ttk", "messagebox", "filedialog", "simpledialog"):
 
 from musiclib import organizer
 from musiclib.ui.library_tools import LibraryTools
+from musiclib.ui.main_area import MainArea
+from musiclib.ui.side_panel import SidePanel
 
 
 class TestAuditFixes(unittest.TestCase):
@@ -46,3 +48,30 @@ class TestAuditFixes(unittest.TestCase):
             album, year = organizer._read_file_album_year(Path("song.wma"))
         self.assertEqual(album, "Minha Coletânea")
         self.assertEqual(year, "2004")
+
+    def test_show_detail_accepts_optional_row_and_updates_preview(self):
+        called = []
+
+        class DummyApp(MainArea, SidePanel):
+            def __init__(self):
+                self.membership = {42: [("Rock", "alex")]}
+                self.detail = mock.MagicMock()
+                self.lib = mock.MagicMock()
+                self.lib.MANUAL = "manual"
+                self.lib.conn.execute.side_effect = [
+                    mock.MagicMock(fetchone=lambda: {"duration": 185, "play_count": 2, "last_played": 1700000000}),
+                    [("Rock",)],
+                ]
+
+            def _update_preview(self, row=None):
+                called.append(row)
+
+        app = DummyApp()
+        row = {"id": 42, "title": "Song", "artist": "Band", "local_path": ""}
+        app.show_detail(row)
+        self.assertEqual(called, [row])
+        app.detail.set.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
