@@ -1,0 +1,441 @@
+import concurrent.futures
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+from rapidfuzz import fuzz
+
+from .dedupe import _digits, _duration_verdict
+from .normalize import clean_title, norm, split_filename, strip_video_id, track_key
+
+AUDIO_EXT = {".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".wma", ".aac"}
+_YEAR_RE = re.compile(r"\b(\d{4})\b")
+
+
+def _walk_audio(root: Path):
+    """Yield audio file Paths under `root` using os.scandir (faster than os.walk on large trees)."""
+    stack = [str(root)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = sorted(it, key=lambda e: e.name.lower())
+        except OSError:
+            continue
+        subdirs = []
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subdirs.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    if os.path.splitext(entry.name)[1].lower() in AUDIO_EXT:
+                        yield Path(entry.path)
+            except OSError:
+                continue
+        stack.extend(reversed(subdirs))
+
+
+def _tag_str(f, *keys) -> str:
+    for k in keys:
+        vals = f.get(k)
+        if vals:
+            v = vals[0]
+            if v is not None:
+                return str(v).strip()
+    return ""
+
+
+def read_tags_full(path: Path):
+    """(artist, title, duration, album, year, track_number) from tags, falling back to filename."""
+    artist = title = album = year = track_number = ""
+    duration = None
+    try:
+        import mutagen
+
+        f = mutagen.File(path, easy=True)
+        if f is not None:
+            artist = _tag_str(f, "artist")
+            title = _tag_str(f, "title")
+            album = _tag_str(f, "album")
+            raw_date = _tag_str(f, "date", "year")
+            m = _YEAR_RE.search(raw_date)
+            year = m.group(1) if m else ""
+            track_number = _tag_str(f, "tracknumber")
+            duration = getattr(f.info, "length", None)
+    except Exception:
+        pass
+    if not title:
+        artist2, title = split_filename(path.stem)
+        artist = artist or artist2
+    else:
+        title = strip_video_id(str(title))
+    return str(artist), clean_title(str(artist), str(title)), duration, album, year, track_number
+
+
+def read_tags(path: Path):
+    """(artist, title, duration) from tags, falling back to 'Artist - Title' filenames."""
+    artist, title, duration, *_ = read_tags_full(path)
+    return artist, title, duration
+
+
+def _name(artist, title):
+    return f"{norm(artist)} {norm(title)}".strip()
+
+
+class _Pending:
+    """Tracks that still lack a file, indexed for fuzzy matching.
+
+    With an artist, only tracks whose artist starts like it are compared. A file without an artist
+    (no tags, no 'Artist - ' in the name) is compared against everything, because the artist may be
+    hiding inside the title ('alt-J (Delta) Breezeblocks')."""
+
+    def __init__(self, rows):
+        self.by_prefix = defaultdict(list)
+        self.everything = []
+        self.taken = set()  # ids that got a file meanwhile
+        for r in rows:
+            entry = (r, _name(r["artist"], r["title"]))
+            self.by_prefix[norm(r["artist"])[:3]].append(entry)
+            self.everything.append(entry)
+
+    def best(self, artist, title, duration, cutoff):
+        """(row, score) of the best acceptable candidate, else (None, 0)."""
+        name = _name(artist, title)
+        pool = self.by_prefix.get(norm(artist)[:3], []) if norm(artist) else self.everything
+        want = _digits(name)
+        best, best_score = None, 0
+        for cand, cname in pool:
+            if cand["id"] in self.taken:
+                continue
+            s = fuzz.token_sort_ratio(name, cname)
+            if s <= best_score or s < cutoff:
+                continue
+            if _digits(cname) != want:  # Part 1 / Part 2, Live, remix...: different songs
+                continue
+            if _duration_verdict(duration, cand["duration"]) == "different":
+                continue
+            best, best_score = cand, s
+        return best, best_score
+
+    def remove(self, track_id):
+        """This track has its file now: it is no longer a candidate."""
+        self.taken.add(track_id)
+
+
+# A scan saves its work every this many files or seconds, whichever comes first, so the app (which writes a
+# play to the same database when a song has played for 30 s) never waits long on a scan of a big folder.
+COMMIT_EVERY_FILES = 500
+COMMIT_EVERY_SECONDS = 1.0
+
+
+
+_NUM_ARTIST_RE = re.compile(r"^\d{1,2}$")
+_NUM_PREFIX_RE = re.compile(r"^\d{1,2}\s*\.\s+(.+)$")
+
+
+def clean_numeric_artists(lib) -> int:
+    """Fix existing tracks where a leading track number ('01', '02. Chico Buarque') was parsed as the artist."""
+    import sqlite3
+
+    rows = lib.conn.execute("SELECT id, artist, title FROM tracks WHERE artist != ''").fetchall()
+    fixed = 0
+    with lib.tx():
+        for r in rows:
+            artist = (r["artist"] or "").strip()
+            title = (r["title"] or "").strip()
+            new_artist, new_title = artist, title
+            if _NUM_ARTIST_RE.match(artist):
+                if " - " in title:
+                    a2, t2 = title.split(" - ", 1)
+                    new_artist, new_title = a2.strip(), t2.strip()
+                else:
+                    new_artist = ""
+            else:
+                m = _NUM_PREFIX_RE.match(artist)
+                if m:
+                    new_artist = m.group(1).strip()
+            if (new_artist, new_title) == (artist, title):
+                continue
+            new_key = track_key(new_artist, new_title)
+            try:
+                lib.conn.execute(
+                    "UPDATE tracks SET artist=?, title=?, key=? WHERE id=?",
+                    (new_artist, new_title, new_key, r["id"]),
+                )
+                fixed += 1
+            except sqlite3.IntegrityError:
+                pass
+    return fixed
+
+
+def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=None,
+                commit_every=COMMIT_EVERY_FILES, rescan=False) -> dict:
+    """Link audio files under root to library tracks. Unmatched files become local-only tracks.
+    Skips files whose `local_path` is already indexed unless `rescan=True` (fast incremental scans
+    for 500GB+ libraries) and reads new files' tags in parallel.
+    """
+    root = Path(root)
+    all_files = list(_walk_audio(root))
+    summary = {"files": len(all_files), "skipped": 0, "matched": 0, "fuzzy": 0, "orphans": 0}
+
+    if not rescan:
+        known = {
+            os.path.normcase(os.path.abspath(r[0]))
+            for r in lib.conn.execute("SELECT local_path FROM tracks WHERE local_path IS NOT NULL")
+        }
+        files = []
+        for p in all_files:
+            if os.path.normcase(os.path.abspath(p)) in known:
+                summary["skipped"] += 1
+            else:
+                files.append(p)
+    else:
+        files = all_files
+
+    if not files:
+        clean_numeric_artists(lib)
+        if on_count:
+            on_count(len(all_files), len(all_files))
+        return summary
+
+    cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
+    has_ext_meta = {"album", "year", "track_number"}.issubset(cols)
+
+    pending = _Pending(lib.conn.execute("SELECT id,artist,title,duration FROM tracks WHERE local_path IS NULL"))
+    lib.conn.commit()
+    batch = {"unsaved": 0, "since": time.monotonic()}
+
+    def link(path, dur, track_id, album="", year="", track_number=""):
+        if has_ext_meta:
+            lib.conn.execute(
+                "UPDATE tracks SET local_path=?, duration=COALESCE(?,duration), "
+                "album=COALESCE(NULLIF(album,''),NULLIF(?,'')), "
+                "year=COALESCE(NULLIF(year,''),NULLIF(?,'')), "
+                "track_number=COALESCE(NULLIF(track_number,''),NULLIF(?,'')) WHERE id=?",
+                (str(path), dur, album, year, track_number, track_id),
+            )
+        else:
+            lib.conn.execute(
+                "UPDATE tracks SET local_path=?, duration=COALESCE(?,duration) WHERE id=?",
+                (str(path), dur, track_id),
+            )
+        pending.remove(track_id)
+
+    def done_one():
+        batch["unsaved"] += 1
+        if batch["unsaved"] >= commit_every or time.monotonic() - batch["since"] >= COMMIT_EVERY_SECONDS:
+            lib.conn.commit()
+            batch.update(unsaved=0, since=time.monotonic())
+
+    def stopped():
+        if cancel is not None and cancel.is_set():
+            summary["cancelled"] = True
+        return summary.get("cancelled", False)
+
+    workers = min(8, (os.cpu_count() or 4) * 2)
+    try:
+        loose = []
+        total = len(files)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            chunk = max(1, min(200, commit_every))
+            done_n = 0
+            for i in range(0, total, chunk):
+                if stopped():
+                    break
+                part = files[i:i + chunk]
+                for p, meta in zip(part, pool.map(read_tags_full, part)):
+                    if stopped():
+                        break
+                    done_n += 1
+                    if on_count:
+                        on_count(done_n - 1, total)
+                    artist, title, dur, album, year, track_number = meta
+                    if not title:
+                        continue
+                    tid = lib.track_id_for_key(track_key(artist, title))
+                    if tid is None:
+                        loose.append((p, artist, title, dur, album, year, track_number))
+                        continue
+                    link(p, dur, tid, album, year, track_number)
+                    summary["matched"] += 1
+                    done_one()
+
+        read_all = not summary.get("cancelled")
+        for p, artist, title, dur, album, year, track_number in loose:
+            if read_all and stopped():
+                break
+            tid = lib.track_id_for_key(track_key(artist, title))
+            if tid is not None:
+                link(p, dur, tid, album, year, track_number)
+                summary["matched"] += 1
+                done_one()
+                continue
+            best, _ = pending.best(artist, title, dur, fuzzy)
+            if best is not None:
+                link(p, dur, best["id"], album, year, track_number)
+                summary["fuzzy"] += 1
+            elif add_orphans:
+                tid = lib.upsert_track(artist, title, local_path=str(p), duration=dur)
+                if has_ext_meta and (album or year or track_number):
+                    lib.conn.execute(
+                        "UPDATE tracks SET album=NULLIF(?,''), year=NULLIF(?,''), track_number=NULLIF(?,'') WHERE id=?",
+                        (album, year, track_number, tid),
+                    )
+                summary["orphans"] += 1
+            else:
+                continue
+            done_one()
+        lib.conn.commit()
+        clean_numeric_artists(lib)
+    except BaseException:
+        lib.conn.rollback()
+        raise
+    return summary
+
+
+def find_relinks(lib, fuzzy=90):
+    """Local-only 'orphan' tracks (a file, but no playlist and no Spotify/YouTube link) that are really
+    a library track still missing its file. Returns [(orphan row, library row, score)], each library
+    track used at most once. Nothing is changed."""
+    orphans = lib.conn.execute(
+        "SELECT t.* FROM tracks t WHERE t.local_path IS NOT NULL AND t.spotify_url IS NULL "
+        "AND t.youtube_url IS NULL AND NOT EXISTS (SELECT 1 FROM playlist_tracks pt WHERE pt.track_id=t.id) "
+        "ORDER BY t.id").fetchall()
+    pending = _Pending(lib.conn.execute("SELECT id,artist,title,duration FROM tracks WHERE local_path IS NULL"))
+    found = []
+    for o in orphans:
+        artist, title = o["artist"], strip_video_id(o["title"])
+        if not artist:  # the file name may still say who it is by
+            artist, title = split_filename(Path(o["local_path"]).stem)
+        title = clean_title(artist, title)
+        best, score = pending.best(artist, title, o["duration"], fuzzy)
+        if best is not None:
+            pending.remove(best["id"])
+            found.append((o, best, score))
+    return found
+
+
+def apply_relinks(lib, relinks) -> int:
+    """Merge each orphan into its library track (the file, play history and length move over)."""
+    with lib.tx():
+        for orphan, target, _ in relinks:
+            lib.merge_tracks(target["id"], orphan["id"])
+    return len(relinks)
+
+
+# ---- files deleted or moved away outside musiclib --------------------------------------------------------------
+def _volume(path):
+    """The drive, share or plugged-in disk a file lives on: "F:\\" or "\\\\server\\share\\" on Windows; elsewhere
+    the mount point of a disk under /media, /run/media, /mnt or /Volumes, else "/"."""
+    p = Path(path)
+    if p.drive:
+        return p.anchor
+    parts = p.parts
+    depth = {"media": 3, "mnt": 2, "Volumes": 2}.get(parts[1] if len(parts) > 2 else "", 0)
+    if parts[1:3] == ("run", "media"):
+        depth = 4
+    return str(Path(*parts[:depth + 1])) if depth and len(parts) > depth + 1 else (p.anchor or ".")
+
+
+def gone_files(paths):
+    """Of {track id: file}, the ones whose file was deleted or moved away: it is not there, but the drive (or disk)
+    it was on is. A file on a drive that is not connected, say an external disk that was unplugged, is not gone.
+    Reads the disk only, not the library, so it can run on a thread of its own."""
+    there = {}
+
+    def volume_there(path):
+        v = _volume(path)
+        if v not in there:
+            there[v] = os.path.isdir(v)
+        return there[v]
+
+    return {tid: p for tid, p in paths.items() if p and not os.path.exists(p) and volume_there(p)}
+
+
+def file_gone(path):
+    """True when `path` was deleted or moved away (see gone_files)."""
+    return bool(gone_files({0: path}))
+
+
+def local_paths(lib):
+    """{track id: file} of every song that has a file."""
+    return {r["id"]: r["local_path"] for r in
+            lib.conn.execute("SELECT id,local_path FROM tracks WHERE local_path IS NOT NULL")}
+
+
+def forget_files(lib, gone):
+    """Forget the files of {track id: file} (from gone_files), so those songs count as missing again: the Missing
+    filter shows them and downloads get them. A song whose file changed meanwhile is left alone. Returns how many."""
+    if not gone:
+        return 0
+    with lib.tx():
+        before = lib.conn.total_changes
+        lib.conn.executemany(
+            "UPDATE tracks SET local_path=NULL WHERE id=? AND local_path=?",
+            list(gone.items()),
+        )
+        return lib.conn.total_changes - before
+
+
+def prune_missing_files(lib) -> int:
+    """Forget the files that were deleted or moved away; songs on a drive that is not connected keep theirs."""
+    return forget_files(lib, gone_files(local_paths(lib)))
+
+
+# ---- deleting files: to the Recycle Bin, never outright -------------------------------------------------------
+BIN = "Recycle Bin" if os.name == "nt" else "Trash"
+
+
+def trash(paths):
+    """Move files to the Recycle Bin (Windows) or the desktop's Trash (Finder on macOS, gio elsewhere), so a
+    mistake can be undone there. Returns the ones that are still in place: in use, or Windows asked whether to
+    delete one for good (a drive with no Recycle Bin, a file too big for it) and the answer was no. Files that
+    are not there are skipped. Raises OSError where there is no trash to move them to."""
+    todo = {p: os.path.abspath(p) for p in dict.fromkeys(paths) if p and os.path.exists(p)}
+    if todo:
+        _to_bin(list(todo.values()))
+    return [p for p, full in todo.items() if os.path.exists(full)]
+
+
+def _to_bin(paths, chunk=200):
+    if os.name == "nt":
+        return _recycle(paths)
+    for i in range(0, len(paths), chunk):  # keeps each command line short
+        part = paths[i:i + chunk]
+        if sys.platform == "darwin":
+            quoted = ", ".join('POSIX file "%s"' % p.replace("\\", "\\\\").replace('"', '\\"') for p in part)
+            cmd = ["osascript", "-e", f'tell application "Finder" to delete {{{quoted}}}']
+        elif shutil.which("gio"):
+            cmd = ["gio", "trash", "--", *part]
+        else:
+            raise OSError("there is no Trash to move files to here (the gio command was not found)")
+        subprocess.run(cmd, capture_output=True, check=False)
+
+
+def _recycle(paths):
+    """SHFileOperationW with FOF_ALLOWUNDO: the Recycle Bin. FOF_WANTNUKEWARNING lets Windows ask before deleting
+    for good a file that cannot go there; no other window shows."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Op(ctypes.Structure):
+        if ctypes.sizeof(ctypes.c_void_p) == 4:
+            _pack_ = 1  # shellapi.h packs it to one byte on 32-bit Windows
+        _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
+                    ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", ctypes.c_void_p)]
+
+    fo_delete, silent, no_confirmation, allow_undo, no_error_ui, want_nuke_warning = 3, 0x4, 0x10, 0x40, 0x400, 0x4000
+    # pFrom is the names one after the other, each ending in a NUL, and one NUL more at the end
+    names = ctypes.create_string_buffer(("\0".join(paths) + "\0\0").encode("utf-16-le", "surrogatepass"))
+    op = Op(None, fo_delete, ctypes.cast(names, ctypes.c_void_p), None,
+            silent | no_confirmation | allow_undo | no_error_ui | want_nuke_warning, False, None, None)
+    shell32 = ctypes.WinDLL("shell32")  # its own handle: setting argtypes does not touch ctypes.windll's
+    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(Op)]
+    shell32.SHFileOperationW.restype = ctypes.c_int
+    shell32.SHFileOperationW(ctypes.byref(op))  # what is still there afterwards is what did not go
