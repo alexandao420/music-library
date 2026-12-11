@@ -1,5 +1,9 @@
 """The right-hand side: the selected song's cover, and the Queue, History and Playlists tabs."""
+import hashlib
 import io
+import os
+from collections import OrderedDict
+from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -14,7 +18,8 @@ class SidePanel:
 
     def _build_preview(self, side):
         p = self.p
-        self._cover_cache = {}
+        self._cover_cache = OrderedDict()
+        self._thumb_cache = OrderedDict()
         box = tk.Frame(side, bg=p["surface"], highlightthickness=1, highlightbackground=p["border"])
         box.pack(side="top", fill="x")
         self._preview_blank = tk.PhotoImage(width=PREVIEW, height=PREVIEW)
@@ -29,26 +34,71 @@ class SidePanel:
                                           anchor="center", justify="center", wraplength=PREVIEW)
         self._preview_caption.pack(fill="x", padx=8, pady=(0, 8))
 
+    def _cover_cache_dir(self):
+        db_path = getattr(self, "db_path", None)
+        if not db_path or str(db_path) == ":memory:":
+            return None
+        return Path(db_path).resolve().parent / ".cover_cache"
+
     def _cover_bytes(self, path):
-        if path not in self._cover_cache:
-            if len(self._cover_cache) > 64:
-                self._cover_cache.clear()
-            self._cover_cache[path] = tags.read_cover(path)
-        return self._cover_cache[path]
+        if path in self._cover_cache:
+            self._cover_cache.move_to_end(path)
+            return self._cover_cache[path]
+        if len(self._cover_cache) >= 128:
+            self._cover_cache.popitem(last=False)
+        data = tags.read_cover(path)
+        self._cover_cache[path] = data
+        return data
 
     def _cover_image(self, path, size):
-        """(PhotoImage or None, why not). The picture is the cover embedded in the local file."""
+        """(PhotoImage or None, why not). Uses LRU + disk thumbnail cache for fast switching."""
         if not path:
             return None, "No local file yet, so no cover to show"
-        data = self._cover_bytes(path)
-        if not data:
-            return None, "No cover art in this file"
+        try:
+            mtime_ns = os.stat(path).st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        mem_key = (path, mtime_ns, size)
+        if mem_key in self._thumb_cache:
+            self._thumb_cache.move_to_end(mem_key)
+            return self._thumb_cache[mem_key], ""
+
         try:
             from PIL import Image, ImageOps, ImageTk
         except ImportError:
             return None, "Install Pillow (pip install pillow) to see covers"
+
+        cache_dir = self._cover_cache_dir() if size <= PREVIEW else None
+        disk_path = None
+        if cache_dir is not None and mtime_ns:
+            digest = hashlib.sha1(f"{path}|{mtime_ns}|{size}".encode("utf-8", "replace")).hexdigest()
+            disk_path = cache_dir / f"{digest}.jpg"
+            if disk_path.is_file():
+                try:
+                    photo = ImageTk.PhotoImage(Image.open(disk_path))
+                    if len(self._thumb_cache) >= 256:
+                        self._thumb_cache.popitem(last=False)
+                    self._thumb_cache[mem_key] = photo
+                    return photo, ""
+                except Exception:
+                    pass
+
+        data = self._cover_bytes(path)
+        if not data:
+            return None, "No cover art in this file"
         try:
-            return ImageTk.PhotoImage(ImageOps.fit(Image.open(io.BytesIO(data)).convert("RGB"), (size, size))), ""
+            thumb = ImageOps.fit(Image.open(io.BytesIO(data)).convert("RGB"), (size, size))
+            if disk_path is not None:
+                try:
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    thumb.save(disk_path, format="JPEG", quality=85)
+                except Exception:
+                    pass
+            photo = ImageTk.PhotoImage(thumb)
+            if len(self._thumb_cache) >= 256:
+                self._thumb_cache.popitem(last=False)
+            self._thumb_cache[mem_key] = photo
+            return photo, ""
         except Exception:
             return None, "The cover in this file could not be read"
 
