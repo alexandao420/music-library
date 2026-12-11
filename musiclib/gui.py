@@ -1,3 +1,4 @@
+
 """Tkinter front end for the music library (pygame for playback; Pillow optional for cover art).
 
 App puts the window together from its parts in musiclib/ui/, one module per area of the window."""
@@ -8,7 +9,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import menus, playlist_page, smart, theme, tray
+from . import catalog_page, menus, playlist_page, smart, theme, tray
 from . import player as audio
 from .db import Library, beside, default_path
 from .ui import placement
@@ -128,10 +129,11 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self._top_row = row = ttk.Frame(self, padding=(10, 10, 10, 4))
         row.pack(side="top", fill="x")
         # Songs | Playlists: which page fills the main area; each brings its own bar of filters
-        self.view = tk.StringVar(value="playlists" if self.lib.get_setting("view") == "playlists" else "songs")
+        saved_view = self.lib.get_setting("view")
+        self.view = tk.StringVar(value=saved_view if saved_view in ("songs", "playlists", "artists", "albums") else "songs")
         switch = ttk.Frame(row)
         switch.pack(side="left", padx=(0, 14))
-        for text, val in (("Songs", "songs"), ("Playlists", "playlists")):
+        for text, val in (("Songs", "songs"), ("Playlists", "playlists"), ("Artists", "artists"), ("Albums", "albums")):
             ttk.Radiobutton(switch, text=text, value=val, variable=self.view, style="Seg.TRadiobutton",
                             takefocus=False, command=self._show_view).pack(side="left")
         self._songs_bar = top = ttk.Frame(row)
@@ -195,6 +197,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.tree.bind("<Button-3>", self._tree_menu)
         self._tree_tags()
         self.pl_page = playlist_page.PlaylistsPage(self, row, main)
+        self.artists_page = catalog_page.CatalogPage(self, row, main, mode="artists")
+        self.albums_page = catalog_page.CatalogPage(self, row, main, mode="albums")
 
         def section(text):
             ttk.Label(actions, text=text.upper(), style="Section.TLabel").pack(anchor="w", pady=(8, 2))
@@ -306,6 +310,10 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
                           command=self._show_view)
         m.add_radiobutton(label="Playlists", variable=self.view, value="playlists", accelerator="Ctrl+2",
                           command=self._show_view)
+        m.add_radiobutton(label="Artists", variable=self.view, value="artists", accelerator="Ctrl+3",
+                          command=self._show_view)
+        m.add_radiobutton(label="Albums", variable=self.view, value="albums", accelerator="Ctrl+4",
+                          command=self._show_view)
         m.add_separator()
         m.add_command(label="Switch dark / light theme", command=self.toggle_theme)
         m.add_separator()
@@ -348,6 +356,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.bind_all("<space>", self._space)
         self.bind_all("<Control-Key-1>", lambda e: self.set_view("songs"))
         self.bind_all("<Control-Key-2>", lambda e: self.set_view("playlists"))
+        self.bind_all("<Control-Key-3>", lambda e: self.set_view("artists"))
+        self.bind_all("<Control-Key-4>", lambda e: self.set_view("albums"))
         self.bind_all("<Control-Right>", lambda e: self.player.next())
         self.bind_all("<Control-Left>", lambda e: self.player.previous())
         self.bind_all("<Control-e>", self._ctrl_e)
@@ -398,6 +408,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.p = theme.apply(self, self.theme_name)
         self._tree_tags()
         self.pl_page.restyle()
+        self.artists_page.restyle()
+        self.albums_page.restyle()
         theme.title_bar(self, self.p)
         for w in self.winfo_children():  # open windows such as the song details (not the drag ghost: it has no bar)
             if isinstance(w, tk.Toplevel) and not w.overrideredirect():

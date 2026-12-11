@@ -16,12 +16,23 @@ class MainArea:
         return "break"
 
     def _show_view(self, save=True, fill=True):
-        """Fill the main area with the Songs or the Playlists page, each with its own bar of filters. `fill`: read the
-        songs again (not needed right after a refresh)."""
-        page = self.pl_page
-        for w in (self._songs_bar, page.bar, self._songs_view, page.frame):
+        """Fill the main area with Songs, Playlists, Artists, or Albums, each with its own bar of filters."""
+        pages = {
+            "playlists": self.pl_page,
+            "artists": self.artists_page,
+            "albums": self.albums_page,
+        }
+        for w in (
+            self._songs_bar, self._songs_view,
+            self.pl_page.bar, self.pl_page.frame,
+            self.artists_page.bar, self.artists_page.frame,
+            self.albums_page.bar, self.albums_page.frame,
+        ):
             w.pack_forget()
-        if self.view.get() == "playlists":
+
+        cur = self.view.get()
+        if cur in pages:
+            page = pages[cur]
             page.bar.pack(side="left", fill="x", expand=True)
             page.frame.pack(fill="both", expand=True)
             page.refresh()
@@ -34,7 +45,7 @@ class MainArea:
             self.show_detail()
             self.tree.focus_set()
         if save:
-            self.lib.set_setting("view", self.view.get())
+            self.lib.set_setting("view", cur)
 
     def _focus_playlist(self, r):
         """Make playlist `r` of the Playlists page the one the Playlist box (and the song list) has."""
@@ -231,8 +242,13 @@ class MainArea:
         s = self._stats
         self.status.set(f"{len(rows)} shown | {s['tracks']} tracks, {s['playlists']} playlists, "
                         f"{s['local']} local, {s['missing']} missing")
-        if self.view.get() == "playlists":
+        cur_view = self.view.get()
+        if cur_view == "playlists":
             self.pl_page.refresh()  # its counts follow plays, downloads and edits too
+        elif cur_view == "artists":
+            self.artists_page.refresh()
+        elif cur_view == "albums":
+            self.albums_page.refresh()
 
     def _row_values(self, r):
         """The columns of a song's row, made when it first comes on screen."""

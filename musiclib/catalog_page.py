@@ -1,0 +1,374 @@
+"""Hierarchical Artists and Albums browser pages for the main area."""
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from .normalize import fold, has_words, search_words
+from .playlist_page import fmt_length
+
+
+def _row_get(row, key, default=""):
+    try:
+        val = row[key]
+        return default if val is None else val
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _track_sort_key(r):
+    raw_num = str(_row_get(r, "track_number", "")).strip()
+    num = 9999
+    if raw_num:
+        head = raw_num.split("/")[0].strip()
+        if head.isdigit():
+            num = int(head)
+    album = str(_row_get(r, "album", "")).lower()
+    title = str(_row_get(r, "title", "")).lower()
+    return (album, num, title)
+
+
+def build_artist_tree(tracks, text="", show="all"):
+    """Group tracks hierarchically into artists -> albums -> tracks.
+
+    Returns a list of artist dicts:
+        {"name": str, "albums": [{"name": str, "year": str, "tracks": [...]}], "tracks": [...]}
+    """
+    words = search_words(text)
+    local_filter = {"all": None, "local": True, "missing": False}[show]
+
+    artists_map = {}
+    for r in tracks:
+        if local_filter is not None and bool(r["local_path"]) != local_filter:
+            continue
+        artist = str(_row_get(r, "artist", "")).strip() or "(Unknown Artist)"
+        album = str(_row_get(r, "album", "")).strip() or "(No Album)"
+        year = str(_row_get(r, "year", "")).strip()
+        if words:
+            hay = fold(f"{artist} {album} {year} {_row_get(r, 'title', '')}")
+            if not has_words(hay, words):
+                continue
+
+        a_entry = artists_map.setdefault(artist.lower(), {"name": artist, "albums_map": {}, "tracks": []})
+        a_entry["tracks"].append(r)
+
+        alb_key = album.lower()
+        alb_entry = a_entry["albums_map"].setdefault(
+            alb_key, {"name": album, "year": year, "tracks": []}
+        )
+        if year and not alb_entry["year"]:
+            alb_entry["year"] = year
+        alb_entry["tracks"].append(r)
+
+    result = []
+    for _, a_entry in sorted(artists_map.items(), key=lambda kv: kv[0]):
+        albums = []
+        for _, alb_entry in sorted(
+            a_entry["albums_map"].items(),
+            key=lambda kv: (kv[1]["year"] or "9999", kv[0]),
+        ):
+            alb_entry["tracks"].sort(key=_track_sort_key)
+            albums.append(alb_entry)
+        a_entry["tracks"].sort(key=_track_sort_key)
+        result.append({
+            "name": a_entry["name"],
+            "albums": albums,
+            "tracks": a_entry["tracks"],
+        })
+    return result
+
+
+def build_album_list(tracks, text="", show="all"):
+    """Group tracks into albums with artist, year, track count, local count, and total duration."""
+    words = search_words(text)
+    local_filter = {"all": None, "local": True, "missing": False}[show]
+
+    albums_map = {}
+    for r in tracks:
+        if local_filter is not None and bool(r["local_path"]) != local_filter:
+            continue
+        artist = str(_row_get(r, "artist", "")).strip() or "(Unknown Artist)"
+        album = str(_row_get(r, "album", "")).strip() or "(No Album)"
+        year = str(_row_get(r, "year", "")).strip()
+        if words:
+            hay = fold(f"{album} {artist} {year} {_row_get(r, 'title', '')}")
+            if not has_words(hay, words):
+                continue
+
+        key = (album.lower(), artist.lower())
+        entry = albums_map.setdefault(
+            key, {"album": album, "artist": artist, "year": year, "tracks": []}
+        )
+        if year and not entry["year"]:
+            entry["year"] = year
+        entry["tracks"].append(r)
+
+    result = []
+    for _, entry in sorted(albums_map.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        entry["tracks"].sort(key=_track_sort_key)
+        result.append(entry)
+    return result
+
+
+class CatalogPage:
+    """Master-detail hierarchical browser for 'artists' or 'albums'."""
+
+    def __init__(self, app, bar_parent, body_parent, mode="artists"):
+        assert mode in ("artists", "albums")
+        self.app = app
+        self.mode = mode
+        self.filter = tk.StringVar()
+        self.show = tk.StringVar(value="all")
+        self._node_tracks = {}  # left tree iid -> list[Row]
+        self._shown_tracks = []  # right table rows
+        self._all_tracks = []
+
+        # Top filter bar
+        self.bar = bar = ttk.Frame(bar_parent)
+        ttk.Label(bar, text="Show", style="Dim.TLabel").pack(side="left")
+        for text, val in (("All", "all"), ("Local", "local"), ("Missing", "missing")):
+            ttk.Radiobutton(bar, text=text, value=val, variable=self.show, command=self.redraw).pack(side="left", padx=3)
+
+        self.filter_entry = ttk.Entry(bar, textvariable=self.filter, width=30)
+        self.filter_entry.pack(side="right")
+        ttk.Label(bar, text="Filter", style="Dim.TLabel").pack(side="right", padx=(0, 6))
+        self.filter.trace_add("write", lambda *a: self.redraw())
+
+        # Split view: left hierarchy (Artists->Albums or Albums) | right tracks table
+        self.frame = frame = ttk.Frame(body_parent)
+        paned = ttk.Panedwindow(frame, orient="horizontal")
+        paned.pack(fill="both", expand=True)
+
+        left = ttk.Frame(paned)
+        right = ttk.Frame(paned)
+        paned.add(left, weight=2)
+        paned.add(right, weight=3)
+
+        if mode == "artists":
+            cols = ("albums", "songs", "local")
+            self.tree = ttk.Treeview(left, columns=cols, show="tree headings", selectmode="browse")
+            self.tree.heading("#0", text="Artist / Album", anchor="w")
+            self.tree.heading("albums", text="Albums", anchor="e")
+            self.tree.heading("songs", text="Songs", anchor="e")
+            self.tree.heading("local", text="Local", anchor="e")
+            self.tree.column("#0", width=230, anchor="w", stretch=True)
+            self.tree.column("albums", width=56, anchor="e", stretch=False)
+            self.tree.column("songs", width=56, anchor="e", stretch=False)
+            self.tree.column("local", width=56, anchor="e", stretch=False)
+        else:
+            cols = ("artist", "year", "songs", "length")
+            self.tree = ttk.Treeview(left, columns=cols, show="headings", selectmode="browse")
+            self.tree.heading("artist", text="Album / Artist", anchor="w")
+            self.tree.heading("year", text="Year", anchor="center")
+            self.tree.heading("songs", text="Songs", anchor="e")
+            self.tree.heading("length", text="Length", anchor="e")
+            self.tree.column("artist", width=260, anchor="w", stretch=True)
+            self.tree.column("year", width=56, anchor="center", stretch=False)
+            self.tree.column("songs", width=56, anchor="e", stretch=False)
+            self.tree.column("length", width=68, anchor="e", stretch=False)
+
+        lsb = ttk.Scrollbar(left, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=lsb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        lsb.pack(side="left", fill="y")
+
+        tcols = ("num", "title", "artist", "album", "length", "local", "plays")
+        self.tracks_tree = ttk.Treeview(right, columns=tcols, show="headings", selectmode="extended")
+        headings = (
+            ("num", "#", 38, "e"),
+            ("title", "Title", 230, "w"),
+            ("artist", "Artist", 150, "w"),
+            ("album", "Album", 150, "w"),
+            ("length", "Length", 62, "e"),
+            ("local", "Local", 52, "center"),
+            ("plays", "Plays", 52, "e"),
+        )
+        for c, text, w, anchor in headings:
+            self.tracks_tree.heading(c, text=text, anchor=anchor)
+            self.tracks_tree.column(c, width=w, anchor=anchor, stretch=c in ("title", "artist", "album"))
+
+        rsb = ttk.Scrollbar(right, command=self.tracks_tree.yview)
+        self.tracks_tree.configure(yscrollcommand=rsb.set)
+        self.tracks_tree.pack(side="left", fill="both", expand=True)
+        rsb.pack(side="left", fill="y")
+
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._on_left_select())
+        self.tree.bind("<Double-1>", lambda e: self.play_group())
+        self.tree.bind("<Return>", lambda e: self.play_group())
+        self.tree.bind("<Button-3>", self._left_menu)
+
+        self.tracks_tree.bind("<Double-1>", lambda e: self.play_selected_track())
+        self.tracks_tree.bind("<Return>", lambda e: self.play_selected_track())
+        self.tracks_tree.bind("<<TreeviewSelect>>", lambda e: self._on_track_select())
+        self.tracks_tree.bind("<Button-3>", self._right_menu)
+
+        self.restyle()
+
+    def restyle(self):
+        p = self.app.p
+        for t in (self.tree, self.tracks_tree):
+            t.tag_configure("even", background=p["surface"])
+            t.tag_configure("odd", background=p["stripe"])
+
+    def refresh(self):
+        self._all_tracks = self.app.lib.tracks()
+        self.redraw()
+
+    def redraw(self):
+        prev = self.tree.selection()
+        prev_id = prev[0] if prev else None
+        self.tree.delete(*self.tree.get_children())
+        self._node_tracks.clear()
+
+        text = self.filter.get()
+        show = self.show.get()
+
+        if self.mode == "artists":
+            groups = build_artist_tree(self._all_tracks, text=text, show=show)
+            for idx, a in enumerate(groups):
+                tag = "even" if idx % 2 == 0 else "odd"
+                local_n = sum(1 for t in a["tracks"] if t["local_path"])
+                aid = f"artist:{idx}"
+                self._node_tracks[aid] = a["tracks"]
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=aid,
+                    text=a["name"],
+                    values=(len(a["albums"]), len(a["tracks"]), local_n),
+                    tags=(tag,),
+                )
+                for j, alb in enumerate(a["albums"]):
+                    cid = f"album:{idx}:{j}"
+                    self._node_tracks[cid] = alb["tracks"]
+                    label = f"{alb['name']} ({alb['year']})" if alb["year"] else alb["name"]
+                    alb_local = sum(1 for t in alb["tracks"] if t["local_path"])
+                    self.tree.insert(
+                        aid,
+                        "end",
+                        iid=cid,
+                        text=label,
+                        values=("", len(alb["tracks"]), alb_local),
+                        tags=("even" if j % 2 == 0 else "odd",),
+                    )
+        else:
+            albums = build_album_list(self._all_tracks, text=text, show=show)
+            for idx, alb in enumerate(albums):
+                tag = "even" if idx % 2 == 0 else "odd"
+                aid = f"alb:{idx}"
+                self._node_tracks[aid] = alb["tracks"]
+                secs = sum(t["duration"] or 0 for t in alb["tracks"])
+                label = f"{alb['album']} — {alb['artist']}"
+                self.tree.insert(
+                    "",
+                    "end",
+                    iid=aid,
+                    values=(label, alb["year"], len(alb["tracks"]), fmt_length(secs)),
+                    tags=(tag,),
+                )
+
+        children = self.tree.get_children()
+        if prev_id and self.tree.exists(prev_id):
+            self.tree.selection_set(prev_id)
+            self.tree.see(prev_id)
+        elif children:
+            self.tree.selection_set(children[0])
+        self._on_left_select()
+
+    def _on_left_select(self):
+        sel = self.tree.selection()
+        rows = self._node_tracks.get(sel[0], []) if sel else []
+        self._shown_tracks = rows
+        self.tracks_tree.delete(*self.tracks_tree.get_children())
+        for idx, r in enumerate(rows):
+            tag = "even" if idx % 2 == 0 else "odd"
+            num = _row_get(r, "track_number", "")
+            alb = _row_get(r, "album", "")
+            self.tracks_tree.insert(
+                "",
+                "end",
+                iid=str(r["id"]),
+                values=(
+                    num,
+                    r["title"],
+                    r["artist"],
+                    alb,
+                    fmt_length(r["duration"]),
+                    "yes" if r["local_path"] else "",
+                    r["play_count"] or "",
+                ),
+                tags=(tag,),
+            )
+        if sel:
+            local_n = sum(1 for r in rows if r["local_path"])
+            self.app.detail.set(f"{len(rows)} song(s), {local_n} local")
+
+    def _selected_rows(self):
+        by_id = {str(r["id"]): r for r in self._shown_tracks}
+        return [by_id[i] for i in self.tracks_tree.selection() if i in by_id]
+
+    def _on_track_select(self):
+        rows = self._selected_rows()
+        if rows:
+            self.app.show_detail(rows[0])
+
+    def play_group(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        rows = self._node_tracks.get(sel[0], [])
+        local = [r for r in rows if r["local_path"]]
+        if not local:
+            return messagebox.showinfo("Play", "No local files in this selection yet.")
+        self.app._start_queue(local, 0)
+
+    def play_selected_track(self):
+        rows = self._selected_rows()
+        if not rows:
+            return
+        local = [r for r in self._shown_tracks if r["local_path"]]
+        if not local:
+            return messagebox.showinfo("Play", "No local files in this list yet.")
+        target = rows[0]
+        if not target["local_path"]:
+            return messagebox.showinfo("Play", "This track has no local file yet.")
+        idx = next((i for i, r in enumerate(local) if r["id"] == target["id"]), 0)
+        self.app._start_queue(local, idx)
+
+    def _left_menu(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        rows = self._node_tracks.get(iid, [])
+        if not rows:
+            return
+        m = self.app._new_menu()
+        m.add_command(label="Play", command=self.play_group)
+        m.add_command(label="Add to queue", command=lambda: self.app._queue_add(rows, "last"))
+        m.add_separator()
+        if hasattr(self.app, "edit_tags"):
+            m.add_command(label="Edit tags & cover...", command=lambda: self._edit_tags(rows))
+        if hasattr(self.app, "organize_files"):
+            m.add_command(label="Organize files into folders...", command=lambda: self.app.organize_files(rows=rows))
+        m.post(event.x_root, event.y_root)
+
+    def _right_menu(self, event):
+        iid = self.tracks_tree.identify_row(event.y)
+        if iid and iid not in self.tracks_tree.selection():
+            self.tracks_tree.selection_set(iid)
+        rows = self._selected_rows()
+        if not rows:
+            return
+        m = self.app._new_menu()
+        m.add_command(label="Play", command=self.play_selected_track)
+        m.add_command(label="Add to queue", command=lambda: self.app._queue_add(rows, "last"))
+        m.add_separator()
+        if hasattr(self.app, "edit_tags"):
+            m.add_command(label="Edit tags & cover...", command=lambda: self._edit_tags(rows))
+        if hasattr(self.app, "organize_files"):
+            m.add_command(label="Organize files into folders...", command=lambda: self.app.organize_files(rows=rows))
+        m.post(event.x_root, event.y_root)
+
+    def _edit_tags(self, rows):
+        from .ui.tag_editor import open_tag_editor
+
+        open_tag_editor(self.app, rows)
