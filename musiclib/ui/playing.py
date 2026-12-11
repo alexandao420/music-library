@@ -310,9 +310,20 @@ class Playing:
 
     def _init_playback_prefs(self):
         norm_on = self.lib.get_setting("normalize_volume", "0") == "1"
+        smart_on = self.lib.get_setting("smart_shuffle", "0") == "1"
+        self.normalize_var = tk.BooleanVar(value=norm_on)
+        self.smart_shuffle_var = tk.BooleanVar(value=smart_on)
+        self.player.set_normalize(norm_on)
+        self.player.set_smart_shuffle(smart_on)
+
     def _toggle_normalize(self):
         on = self.normalize_var.get()
         self.lib.set_setting("normalize_volume", "1" if on else "0")
         self.player.set_normalize(on)
         self.status.set(f"ReplayGain volume normalization {'on' if on else 'off'}")
 
+    def _toggle_smart_shuffle(self):
+        on = self.smart_shuffle_var.get()
+        self.lib.set_setting("smart_shuffle", "1" if on else "0")
+        self.player.set_smart_shuffle(on)
+        self.status.set(f"Smart shuffle (genre/decade) {'on' if on else 'off'}")

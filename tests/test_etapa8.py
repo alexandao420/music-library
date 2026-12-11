@@ -37,6 +37,20 @@ class TestEtapa8(unittest.TestCase):
         p.set_normalize(True)
         self.assertAlmostEqual(p._effective_volume(), 0.4, places=2)
 
+    def test_smart_shuffle_prioritizes_same_genre_and_decade(self):
+        p = player.Player()
+        p.queue = [
+            {"id": 1, "local_path": "1.mp3", "genre": "Rock", "year": "1978"},
+            {"id": 2, "local_path": "2.mp3", "genre": "Pop", "year": "2020"},
+            {"id": 3, "local_path": "3.mp3", "genre": "Rock", "year": "1975"},
+            {"id": 4, "local_path": "4.mp3", "genre": "Rock", "year": "2005"},
+        ]
+        p.index = 0
+        p.set_smart_shuffle(True)
+        p.set_shuffle(True)
+        # Seed index 0 first, then tier0 (idx 2: Rock + 1970s), then tier1 (idx 3: Rock), then tier2 (idx 1)
+        self.assertEqual(p._order, [0, 2, 3, 1])
+
     def test_media_keys_defined_in_hotkeys(self):
         actions = {a for a, _, _ in hotkeys.MEDIA_KEYS}
         self.assertEqual(actions, {"play_pause", "next", "previous", "stop"})

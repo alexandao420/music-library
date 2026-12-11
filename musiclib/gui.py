@@ -300,6 +300,9 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_separator()
         m.add_checkbutton(label="Normalize volume (ReplayGain)", variable=self.normalize_var,
                           command=self._toggle_normalize)
+        m.add_checkbutton(label="Smart shuffle (prefer same genre / decade)", variable=self.smart_shuffle_var,
+                          command=self._toggle_smart_shuffle)
+        m.add_separator()
         m.add_checkbutton(label="Global hotkeys: Ctrl+Alt + Up play/pause, Left/Right previous/next, Down random",
                           variable=self.hotkeys_on, command=self._toggle_hotkeys)
         m.add_separator()

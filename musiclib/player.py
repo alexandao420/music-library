@@ -109,6 +109,15 @@ def _replaygain_db(path) -> float | None:
     except Exception:
         return None
 
+
+def _row_field(row, key: str) -> str:
+    try:
+        v = row[key]
+        return "" if v is None else str(v).strip()
+    except (KeyError, IndexError, TypeError):
+        return ""
+
+
 def _length(path):
     try:
         import mutagen
@@ -138,6 +147,7 @@ class Player:
         self.queue = []          # list of sqlite rows / dicts with local_path
         self.index = -1
         self.shuffle = False
+        self.smart_shuffle = False
         self.normalize = False
         self.repeat = "off"      # off | all | one
         self.paused = False
@@ -431,18 +441,15 @@ class Player:
         rows = list(rows)
         first = rows[start] if 0 <= start < len(rows) else None
         self.queue = [r for r in rows if r["local_path"]]
-        self._order = list(range(len(self.queue)))
-        if self.shuffle:
-            random.shuffle(self._order)
         if not self.queue:
+            self._order = []
             self.stop()
             return False
         if first is not None and first["local_path"]:
             idx = next((i for i, r in enumerate(self.queue) if r["id"] == first["id"]), 0)
-            if self.shuffle:
-                self._order.remove(idx)
-                self._order.insert(0, idx)
+            self._order = self._build_shuffle_order(idx)
             return self._play_index(idx)
+        self._order = self._build_shuffle_order(None)
         return self._play_index(self._order[0])
 
     def enqueue(self, rows):
@@ -451,15 +458,52 @@ class Player:
                 self.queue.append(r)
                 self._order.append(len(self.queue) - 1)
 
+    def _build_shuffle_order(self, cur_idx=None):
+        indices = list(range(len(self.queue)))
+        if not self.shuffle:
+            return indices
+        if not self.smart_shuffle or cur_idx is None or not (0 <= cur_idx < len(self.queue)):
+            random.shuffle(indices)
+            if cur_idx in indices:
+                indices.remove(cur_idx)
+                indices.insert(0, cur_idx)
+            return indices
+
+        seed = self.queue[cur_idx]
+        seed_genre = _row_field(seed, "genre").casefold()
+        seed_year = _row_field(seed, "year")
+        seed_decade = seed_year[:3] if len(seed_year) >= 4 and seed_year[:4].isdigit() else ""
+
+        tier0, tier1, tier2 = [], [], []
+        for idx in indices:
+            if idx == cur_idx:
+                continue
+            r = self.queue[idx]
+            g = _row_field(r, "genre").casefold()
+            y = _row_field(r, "year")
+            dec = y[:3] if len(y) >= 4 and y[:4].isdigit() else ""
+            same_g = bool(seed_genre and g == seed_genre)
+            same_d = bool(seed_decade and dec == seed_decade)
+            if same_g and same_d:
+                tier0.append(idx)
+            elif same_g or same_d:
+                tier1.append(idx)
+            else:
+                tier2.append(idx)
+        random.shuffle(tier0)
+        random.shuffle(tier1)
+        random.shuffle(tier2)
+        return [cur_idx] + tier0 + tier1 + tier2
+
     def set_shuffle(self, on):
         self.shuffle = bool(on)
-        cur = self.index
-        self._order = list(range(len(self.queue)))
+        self._order = self._build_shuffle_order(self.index if 0 <= self.index < len(self.queue) else None)
+
+    def set_smart_shuffle(self, on):
+        self.smart_shuffle = bool(on)
         if self.shuffle:
-            random.shuffle(self._order)
-            if cur in self._order:
-                self._order.remove(cur)
-                self._order.insert(0, cur)
+            self._order = self._build_shuffle_order(self.index if 0 <= self.index < len(self.queue) else None)
+
     def set_normalize(self, on):
         self.normalize = bool(on)
         self._apply_volume()
