@@ -33,6 +33,7 @@ dependencies = [
 [project.optional-dependencies]
 art = ["pillow"]                  # cover art in the player bar
 presence = ["pypresence"]         # show the playing track on your Discord profile
+vlc = ["python-vlc"]              # native m4a, aac, wma and alac playback (requires VLC)
 spotify-large = []                # kept for old install commands: playwright is now installed by default
 dev = ["pytest", "ruff"]
 

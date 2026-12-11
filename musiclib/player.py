@@ -1,8 +1,8 @@
-"""In-app audio player (pygame.mixer) with a queue, seek, volume, shuffle and repeat.
+"""In-app audio player with dual backend: pygame.mixer + optional python-vlc.
 
 UI-agnostic: the GUI polls `tick()` a few times a second and reads `position()`/`duration`.
-pygame's mixer plays mp3, ogg, flac and wav; other containers (m4a, wma, aac) are reported as
-unsupported so the caller can hand them to the system player.
+pygame's mixer plays mp3, ogg, flac, opus and wav; when `python-vlc` (and VLC) is installed,
+m4a, aac, wma and alac play natively in-app with seek, volume, pause/resume and queue support.
 """
 import os
 import random
@@ -11,11 +11,15 @@ from pathlib import Path
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
-SUPPORTED = {".mp3", ".ogg", ".flac", ".wav", ".opus"}
+PYGAME_SUPPORTED = {".mp3", ".ogg", ".flac", ".wav", ".opus"}
+VLC_ONLY_FORMATS = {".m4a", ".aac", ".wma", ".alac"}
+SUPPORTED = PYGAME_SUPPORTED | VLC_ONLY_FORMATS
 COUNT_AFTER = 30.0  # seconds (or half the track, if shorter) before a listen counts as a play
 
+_VLC_CHECKED = None
 
-def available():
+
+def _pygame_available():
     try:
         import pygame  # noqa: F401
         return True
@@ -23,8 +27,41 @@ def available():
         return False
 
 
+def _vlc_available():
+    global _VLC_CHECKED
+    if _VLC_CHECKED is not None:
+        return _VLC_CHECKED
+    try:
+        import vlc
+
+        inst = vlc.Instance("--no-video", "--quiet")
+        if inst is None:
+            _VLC_CHECKED = False
+        else:
+            inst.release()
+            _VLC_CHECKED = True
+    except Exception:
+        _VLC_CHECKED = False
+    return _VLC_CHECKED
+
+
+def available():
+    return _pygame_available() or _vlc_available()
+
+
+def supported_formats():
+    exts = set()
+    if _pygame_available():
+        exts |= PYGAME_SUPPORTED
+    if _vlc_available():
+        exts |= SUPPORTED
+    return exts or set(PYGAME_SUPPORTED)
+
+
 def is_playable(path) -> bool:
-    return bool(path) and Path(path).suffix.lower() in SUPPORTED and os.path.exists(path)
+    if not path or not os.path.exists(path):
+        return False
+    return Path(path).suffix.lower() in supported_formats()
 
 
 def _length(path):
@@ -62,13 +99,16 @@ class Player:
         self.duration = None
         self._offset = 0.0       # where the current playback segment started (seconds)
         self._counted = False
-        self._ready = False
+        self._ready = False      # pygame mixer initialized
+        self._backend = None     # "pygame" | "vlc" | None
+        self._vlc_inst = None
+        self._vlc_mp = None
         self._order = []         # play order of queue indices when shuffled
         self._started_at = None
         self.device = None       # name of the chosen output device, None = system default
         self._cued = None        # seconds: the current track was put back by restore() and plays from there on resume
 
-    # -- mixer ---------------------------------------------------------------------
+    # -- mixer / backends ----------------------------------------------------------
     def _init_mixer(self, device):
         """Open the mixer on `device` (None = default). On Windows SDL's WASAPI driver refuses some
         endpoints by name ("can't initialize audio client"), so those are retried through DirectSound."""
@@ -104,6 +144,45 @@ class Player:
                 self._init_mixer(None)
             self._ready = True
         return pygame.mixer
+
+    def _vlc(self):
+        import vlc
+
+        if self._vlc_inst is None:
+            self._vlc_inst = vlc.Instance("--no-video", "--quiet")
+            self._vlc_mp = self._vlc_inst.media_player_new()
+        return self._vlc_inst, self._vlc_mp
+
+    def _pick_backend(self, path: str):
+        ext = Path(path).suffix.lower()
+        prefer_vlc = os.environ.get("MUSICLIB_PLAYER", "").strip().lower() == "vlc"
+        if prefer_vlc and _vlc_available():
+            return "vlc"
+        if ext in VLC_ONLY_FORMATS:
+            return "vlc" if _vlc_available() else None
+        if ext in PYGAME_SUPPORTED:
+            if _pygame_available():
+                return "pygame"
+            if _vlc_available():
+                return "vlc"
+        return None
+
+    def _stop_backends(self, release_media=False):
+        if self._ready:
+            try:
+                import pygame
+                pygame.mixer.music.stop()
+                if release_media and hasattr(pygame.mixer.music, "unload"):
+                    pygame.mixer.music.unload()
+            except Exception:
+                pass
+        if self._vlc_mp is not None:
+            try:
+                self._vlc_mp.stop()
+                if release_media:
+                    self._vlc_mp.set_media(None)
+            except Exception:
+                pass
 
     def devices(self):
         """Names of the audio output devices (opens the mixer if needed; [] if they cannot be listed)."""
@@ -150,12 +229,27 @@ class Player:
                 self.pause()
 
     def close(self):
+        self._stop_backends(release_media=True)
         if self._ready:
-            import pygame
-
-            pygame.mixer.music.stop()
-            pygame.mixer.quit()
+            try:
+                import pygame
+                pygame.mixer.quit()
+            except Exception:
+                pass
             self._ready = False
+        if self._vlc_mp is not None:
+            try:
+                self._vlc_mp.release()
+            except Exception:
+                pass
+            self._vlc_mp = None
+        if self._vlc_inst is not None:
+            try:
+                self._vlc_inst.release()
+            except Exception:
+                pass
+            self._vlc_inst = None
+        self._backend = None
 
     # -- queue ---------------------------------------------------------------------
     @property
@@ -330,19 +424,40 @@ class Player:
     def _start(self, row, start=0.0):
         """Load and play one file. False (after telling on_unplayable) if it cannot be played."""
         path = row["local_path"]
-        if not is_playable(path):
-            reason = "file not found" if not os.path.exists(path or "") else \
-                f"{Path(path).suffix or 'this'} format is not supported by the built-in player"
+        if not path or not os.path.exists(path):
+            self.on_unplayable(row, "file not found")
+            return False
+        backend = self._pick_backend(path)
+        if backend is None:
+            ext = Path(path).suffix.lower() or "this"
+            if ext in VLC_ONLY_FORMATS:
+                reason = f"{ext} playback requires VLC and 'pip install python-vlc'"
+            else:
+                reason = f"{ext} format is not supported by the built-in player"
             self.on_unplayable(row, reason)
             return False
+
+        self._stop_backends()
         try:
-            m = self._mixer()
-            m.music.load(path)
-            m.music.set_volume(self.volume)
-            m.music.play(start=start)
+            if backend == "vlc":
+                inst, mp = self._vlc()
+                media = inst.media_new(str(path))
+                if start > 0:
+                    media.add_option(f"start-time={start:.3f}")
+                mp.set_media(media)
+                mp.audio_set_volume(int(round(self.volume * 100)))
+                if mp.play() == -1:
+                    raise RuntimeError("VLC failed to start playback")
+            else:
+                m = self._mixer()
+                m.music.load(path)
+                m.music.set_volume(self.volume)
+                m.music.play(start=start)
         except Exception as exc:  # corrupt file / no audio device
             self.on_unplayable(row, str(exc))
             return False
+
+        self._backend = backend
         self.paused = False
         self._cued = None
         self._offset = start
@@ -401,7 +516,13 @@ class Player:
         return self.seek(0)
 
     def pause(self):
-        if self._ready and self.current is not None and not self.paused:
+        if self.current is None or self.paused:
+            return
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            self._vlc_mp.set_pause(1)
+            self.paused = True
+            self.on_change(self.current, "paused")
+        elif self._ready:
             self._mixer().music.pause()
             self.paused = True
             self.on_change(self.current, "paused")
@@ -411,7 +532,13 @@ class Player:
             pos, self._cued = self._cued, None
             self._resume_at(pos, False, self._counted)
             return
-        if self._ready and self.current is not None and self.paused:
+        if self.current is None or not self.paused:
+            return
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            self._vlc_mp.set_pause(0)
+            self.paused = False
+            self.on_change(self.current, "playing")
+        elif self._ready:
             self._mixer().music.unpause()
             self.paused = False
             self.on_change(self.current, "playing")
@@ -423,10 +550,10 @@ class Player:
         return True
 
     def stop(self):
-        if self._ready:
-            self._mixer().music.stop()
+        self._stop_backends()
         had = self.current is not None
         self.paused = False
+        self._backend = None
         self._cued = None
         self._extra = None
         self.index = -1
@@ -442,11 +569,7 @@ class Player:
         if row is None or row["local_path"] not in paths:
             return False
         self.stop()
-        if self._ready:
-            try:
-                self._mixer().music.unload()
-            except Exception:  # older pygame without unload(): stop() is the most it can do
-                pass
+        self._stop_backends(release_media=True)
         return True
 
     def seek(self, seconds):
@@ -459,6 +582,10 @@ class Player:
         if self._cued is not None:  # not loaded yet: it will start from there
             self._cued = seconds
             return True
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            self._vlc_mp.set_time(int(seconds * 1000))
+            self._offset = seconds
+            return True
         was_paused = self.paused
         counted = self._counted
         ok = self._play_extra(row, seconds) if self._extra is not None else self._play_index(self.index, start=seconds)
@@ -469,30 +596,47 @@ class Player:
 
     def set_volume(self, v):
         self.volume = min(1.0, max(0.0, float(v)))
-        if self._ready:
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            self._vlc_mp.audio_set_volume(int(round(self.volume * 100)))
+        elif self._ready:
             self._mixer().music.set_volume(self.volume)
 
     def position(self):
         """Seconds into the current track."""
         if self._cued is not None and self.current is not None:
             return self._cued
-        if not self._ready or self.current is None:
+        if self.current is None:
+            return 0.0
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            ms = self._vlc_mp.get_time()
+            return max(ms / 1000.0, 0.0) if ms >= 0 else self._offset
+        if not self._ready:
             return 0.0
         played = self._mixer().music.get_pos()  # ms of actual playback since play(), pause-aware
         return self._offset + (max(played, 0) / 1000.0)
+
+    def _backend_finished(self):
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            import vlc
+
+            st = self._vlc_mp.get_state()
+            return st in (vlc.State.Ended, vlc.State.Error, vlc.State.Stopped)
+        if self._ready:
+            return not self._mixer().music.get_busy()
+        return True
 
     # -- polling -----------------------------------------------------------------------
     def tick(self):
         """Call ~4x/second: counts plays and advances at the end of a track."""
         row = self.current
-        if row is None or not self._ready or self.paused:
+        if row is None or self._backend is None or self.paused:
             return
         pos = self.position()
         threshold = min(COUNT_AFTER, (self.duration or COUNT_AFTER * 2) / 2.0)
         if not self._counted and pos >= threshold:
             self._counted = True
             self.on_play_counted(row)
-        if not self._mixer().music.get_busy():
+        if self._backend_finished():
             if self._advance_extra():
                 return
             nxt = self._next_index(self.index, auto=True)
