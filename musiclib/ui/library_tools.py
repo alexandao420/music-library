@@ -61,10 +61,12 @@ class LibraryTools:
     # ---- files deleted or moved away outside musiclib --------------------------------------------------------
     def _check_files_soon(self, event=None):
         """Look, on a thread of its own, for songs whose file was deleted or moved away: at start, when the window
-        comes back to the front (after deleting files in Explorer, say; at most every FILE_CHECK_EVERY seconds) and
-        when a song can't be played for want of its file. Those songs become missing (_files_gone)."""
+        comes back to the front (after deleting files in Explorer, say) and when a song can't be played for want of
+        its file. Cooldown scales up automatically for large libraries so FocusIn doesn't hammer the disk."""
         now = time.monotonic()
-        if now < self._files_checked_at + FILE_CHECK_EVERY:
+        local_n = (self._stats or {}).get("local", 0)
+        cooldown = max(FILE_CHECK_EVERY, min(600.0, local_n / 200.0))
+        if now < self._files_checked_at + cooldown:
             return
         if self._files_checking:  # a look began before this was asked for (files may have gone since): look again
             self._files_again = True

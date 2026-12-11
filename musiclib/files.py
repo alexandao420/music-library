@@ -1,4 +1,6 @@
+import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,19 +14,58 @@ from .dedupe import _digits, _duration_verdict
 from .normalize import clean_title, norm, split_filename, strip_video_id, track_key
 
 AUDIO_EXT = {".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".wma", ".aac"}
+_YEAR_RE = re.compile(r"\b(\d{4})\b")
 
 
-def read_tags(path: Path):
-    """(artist, title, duration) from tags, falling back to 'Artist - Title' filenames."""
-    artist = title = ""
+def _walk_audio(root: Path):
+    """Yield audio file Paths under `root` using os.scandir (faster than os.walk on large trees)."""
+    stack = [str(root)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = sorted(it, key=lambda e: e.name.lower())
+        except OSError:
+            continue
+        subdirs = []
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    subdirs.append(entry.path)
+                elif entry.is_file(follow_symlinks=False):
+                    if os.path.splitext(entry.name)[1].lower() in AUDIO_EXT:
+                        yield Path(entry.path)
+            except OSError:
+                continue
+        stack.extend(reversed(subdirs))
+
+
+def _tag_str(f, *keys) -> str:
+    for k in keys:
+        vals = f.get(k)
+        if vals:
+            v = vals[0]
+            if v is not None:
+                return str(v).strip()
+    return ""
+
+
+def read_tags_full(path: Path):
+    """(artist, title, duration, album, year, track_number) from tags, falling back to filename."""
+    artist = title = album = year = track_number = ""
     duration = None
     try:
         import mutagen
 
         f = mutagen.File(path, easy=True)
         if f is not None:
-            artist = (f.get("artist") or [""])[0]
-            title = (f.get("title") or [""])[0]
+            artist = _tag_str(f, "artist")
+            title = _tag_str(f, "title")
+            album = _tag_str(f, "album")
+            raw_date = _tag_str(f, "date", "year")
+            m = _YEAR_RE.search(raw_date)
+            year = m.group(1) if m else ""
+            track_number = _tag_str(f, "tracknumber")
             duration = getattr(f.info, "length", None)
     except Exception:
         pass
@@ -32,8 +73,14 @@ def read_tags(path: Path):
         artist2, title = split_filename(path.stem)
         artist = artist or artist2
     else:
-        title = strip_video_id(title)
-    return artist, clean_title(artist, title), duration
+        title = strip_video_id(str(title))
+    return str(artist), clean_title(str(artist), str(title)), duration, album, year, track_number
+
+
+def read_tags(path: Path):
+    """(artist, title, duration) from tags, falling back to 'Artist - Title' filenames."""
+    artist, title, duration, *_ = read_tags_full(path)
+    return artist, title, duration
 
 
 def _name(artist, title):
@@ -82,30 +129,61 @@ class _Pending:
 
 # A scan saves its work every this many files or seconds, whichever comes first, so the app (which writes a
 # play to the same database when a song has played for 30 s) never waits long on a scan of a big folder.
-COMMIT_EVERY_FILES = 200
-COMMIT_EVERY_SECONDS = 0.5
+COMMIT_EVERY_FILES = 500
+COMMIT_EVERY_SECONDS = 1.0
 
 
 def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=None,
-                commit_every=COMMIT_EVERY_FILES) -> dict:
+                commit_every=COMMIT_EVERY_FILES, rescan=False) -> dict:
     """Link audio files under root to library tracks. Unmatched files become local-only tracks.
-    on_count(done, total) reports progress; set `cancel` (an Event) to stop early (what was done is kept).
-
-    Two passes: first every file whose tags name a library song exactly is linked to it, then the rest are matched
-    loosely to the songs still without a file. In one pass a near miss ("One More Tyme") listed before the exact file
-    took the song, and the order of a folder listing differs between systems (by name on Windows, not on Linux)."""
+    Skips files whose `local_path` is already indexed unless `rescan=True` (fast incremental scans
+    for 500GB+ libraries) and reads new files' tags in parallel.
+    """
     root = Path(root)
-    files = sorted((Path(d) / f for d, _, fs in os.walk(root) for f in fs if Path(f).suffix.lower() in AUDIO_EXT),
-                   key=lambda p: str(p).lower())
+    all_files = list(_walk_audio(root))
+    summary = {"files": len(all_files), "skipped": 0, "matched": 0, "fuzzy": 0, "orphans": 0}
+
+    if not rescan:
+        known = {
+            os.path.normcase(os.path.abspath(r[0]))
+            for r in lib.conn.execute("SELECT local_path FROM tracks WHERE local_path IS NOT NULL")
+        }
+        files = []
+        for p in all_files:
+            if os.path.normcase(os.path.abspath(p)) in known:
+                summary["skipped"] += 1
+            else:
+                files.append(p)
+    else:
+        files = all_files
+
+    if not files:
+        if on_count:
+            on_count(len(all_files), len(all_files))
+        return summary
+
+    cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
+    has_ext_meta = {"album", "year", "track_number"}.issubset(cols)
+
     pending = _Pending(lib.conn.execute("SELECT id,artist,title,duration FROM tracks WHERE local_path IS NULL"))
-    summary = {"files": len(files), "matched": 0, "fuzzy": 0, "orphans": 0}
     lib.conn.commit()
     batch = {"unsaved": 0, "since": time.monotonic()}
 
-    def link(path, dur, track_id):
-        lib.conn.execute("UPDATE tracks SET local_path=?, duration=COALESCE(?,duration) WHERE id=?",
-                         (str(path), dur, track_id))
-        pending.remove(track_id)  # no other file can take it any more
+    def link(path, dur, track_id, album="", year="", track_number=""):
+        if has_ext_meta:
+            lib.conn.execute(
+                "UPDATE tracks SET local_path=?, duration=COALESCE(?,duration), "
+                "album=COALESCE(NULLIF(album,''),NULLIF(?,'')), "
+                "year=COALESCE(NULLIF(year,''),NULLIF(?,'')), "
+                "track_number=COALESCE(NULLIF(track_number,''),NULLIF(?,'')) WHERE id=?",
+                (str(path), dur, album, year, track_number, track_id),
+            )
+        else:
+            lib.conn.execute(
+                "UPDATE tracks SET local_path=?, duration=COALESCE(?,duration) WHERE id=?",
+                (str(path), dur, track_id),
+            )
+        pending.remove(track_id)
 
     def done_one():
         batch["unsaved"] += 1
@@ -118,46 +196,62 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
             summary["cancelled"] = True
         return summary.get("cancelled", False)
 
+    workers = min(8, (os.cpu_count() or 4) * 2)
     try:
-        loose = []  # (path, artist, title, duration) of files with no exact match, for the second pass
-        for n, p in enumerate(files, 1):  # reading the tags is the slow part: the progress counts this pass
-            if stopped():
-                break
-            if on_count:
-                on_count(n - 1, len(files))
-            artist, title, dur = read_tags(p)
-            if not title:
-                continue
-            tid = lib.track_id_for_key(track_key(artist, title))
-            if tid is None:
-                loose.append((p, artist, title, dur))
-                continue
-            link(p, dur, tid)
-            summary["matched"] += 1
-            done_one()
+        loose = []
+        total = len(files)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            chunk = max(1, min(200, commit_every))
+            done_n = 0
+            for i in range(0, total, chunk):
+                if stopped():
+                    break
+                part = files[i:i + chunk]
+                for p, meta in zip(part, pool.map(read_tags_full, part)):
+                    if stopped():
+                        break
+                    done_n += 1
+                    if on_count:
+                        on_count(done_n - 1, total)
+                    artist, title, dur, album, year, track_number = meta
+                    if not title:
+                        continue
+                    tid = lib.track_id_for_key(track_key(artist, title))
+                    if tid is None:
+                        loose.append((p, artist, title, dur, album, year, track_number))
+                        continue
+                    link(p, dur, tid, album, year, track_number)
+                    summary["matched"] += 1
+                    done_one()
+
         read_all = not summary.get("cancelled")
-        for p, artist, title, dur in loose:  # no disk reads here: a cancel while reading still saves these
+        for p, artist, title, dur, album, year, track_number in loose:
             if read_all and stopped():
                 break
-            tid = lib.track_id_for_key(track_key(artist, title))  # added just now from an earlier file
+            tid = lib.track_id_for_key(track_key(artist, title))
             if tid is not None:
-                link(p, dur, tid)
+                link(p, dur, tid, album, year, track_number)
                 summary["matched"] += 1
                 done_one()
                 continue
             best, _ = pending.best(artist, title, dur, fuzzy)
             if best is not None:
-                link(p, dur, best["id"])
+                link(p, dur, best["id"], album, year, track_number)
                 summary["fuzzy"] += 1
             elif add_orphans:
-                lib.upsert_track(artist, title, local_path=str(p), duration=dur)
+                tid = lib.upsert_track(artist, title, local_path=str(p), duration=dur)
+                if has_ext_meta and (album or year or track_number):
+                    lib.conn.execute(
+                        "UPDATE tracks SET album=NULLIF(?,''), year=NULLIF(?,''), track_number=NULLIF(?,'') WHERE id=?",
+                        (album, year, track_number, tid),
+                    )
                 summary["orphans"] += 1
             else:
                 continue
             done_one()
         lib.conn.commit()
     except BaseException:
-        lib.conn.rollback()  # only the batch in progress; earlier batches are kept, like a cancel
+        lib.conn.rollback()
         raise
     return summary
 
@@ -235,11 +329,15 @@ def local_paths(lib):
 def forget_files(lib, gone):
     """Forget the files of {track id: file} (from gone_files), so those songs count as missing again: the Missing
     filter shows them and downloads get them. A song whose file changed meanwhile is left alone. Returns how many."""
-    n = 0
+    if not gone:
+        return 0
     with lib.tx():
-        for tid, path in gone.items():
-            n += lib.conn.execute("UPDATE tracks SET local_path=NULL WHERE id=? AND local_path=?", (tid, path)).rowcount
-    return n
+        before = lib.conn.total_changes
+        lib.conn.executemany(
+            "UPDATE tracks SET local_path=NULL WHERE id=? AND local_path=?",
+            list(gone.items()),
+        )
+        return lib.conn.total_changes - before
 
 
 def prune_missing_files(lib) -> int:
