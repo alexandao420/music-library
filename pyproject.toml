@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "musiclib"
+dynamic = ["version"]
+description = "One local music library: import Spotify/YouTube playlists, dedupe, find and download missing tracks, smart shuffle, built-in player."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Caio Saldanha" }]
+keywords = ["music", "library", "playlist", "spotify", "youtube", "yt-dlp", "sqlite", "tkinter"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: X11 Applications",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+dependencies = [
+    "yt-dlp",
+    "rapidfuzz>=3.0.0",
+    "mutagen",
+    "requests",
+    "pyperclip",
+    "pygame>=2.5",
+    "playwright",   # Spotify shows a plain page only the first ~30 songs of a playlist; the rest is read with Edge
+]
+
+[project.optional-dependencies]
+art = ["pillow"]                  # cover art in the player bar
+presence = ["pypresence"]         # show the playing track on your Discord profile
+spotify-large = []                # kept for old install commands: playwright is now installed by default
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+musiclib = "musiclib.cli:main"
+
+[project.gui-scripts]
+musiclib-gui = "musiclib.gui:main"
+
+[tool.setuptools]
+packages = ["musiclib", "musiclib.ui"]
+
+[tool.setuptools.package-data]
+musiclib = ["assets/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "musiclib.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E9", "F"]   # syntax errors and pyflakes (unused imports/variables, undefined names)
