@@ -235,7 +235,7 @@ def _scrape_playlist_tracks_in_browser(playlist_url, total_tracks, errors=None):
                         '[data-testid="tracklist-row"]'
                     )
                     visible_tracks = rows.evaluate_all(
-                        """rows => rows.map(row => {
+                        r"""rows => rows.map(row => {
                             const links = [...row.querySelectorAll('a')];
                             const titleLink = links.find(link =>
                                 /\/(track|episode)\//.test(link.href)
