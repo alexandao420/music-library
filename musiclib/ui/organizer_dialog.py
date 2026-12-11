@@ -4,7 +4,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .. import organizer
+from .. import backup, organizer
 from .common import _fmt
 
 
@@ -178,6 +178,8 @@ def open_organizer_dialog(app, rows=None):
         win.destroy()
 
         def work(lib, job):
+            job("Creating database backup...")
+            backup.backup_database(app.db_path, reason="pre-organize")
             return organizer.apply_organize(
                 lib,
                 moves,

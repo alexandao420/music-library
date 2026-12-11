@@ -8,6 +8,7 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from .. import backup
 from .. import dedupe as dd
 from .. import files, importers, stats, tags
 from .common import FILE_CHECK_EVERY, _fmt, _import_summary
@@ -202,6 +203,7 @@ class LibraryTools:
         def apply():
             chosen = [groups[i] for i in lb.curselection()]
             if chosen:
+                backup.backup_database(self.db_path, reason="pre-merge")
                 n = dd.merge_duplicates(self.lib, chosen)
                 messagebox.showinfo("Merged", f"Removed {n} duplicate track(s).", parent=win)
                 self.refresh_playlists()
@@ -238,3 +240,10 @@ class LibraryTools:
         from .organizer_dialog import open_organizer_dialog
 
         open_organizer_dialog(self, rows=rows)
+
+    def backup_db(self):
+        out = backup.backup_database(self.db_path, reason="manual")
+        if out is None:
+            return messagebox.showinfo("Backup", "No database file to back up yet.")
+        self.status.set(f"Backup saved to {out}")
+        messagebox.showinfo("Backup", f"Database backup saved to:\n{out}")
