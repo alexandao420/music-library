@@ -47,7 +47,7 @@ def _read_file_album_year(path: Path) -> tuple[str, str]:
         f = mutagen.File(str(path), easy=True)
         if f is None or f.tags is None:
             return "", ""
-        album = ((f.get("album") or [""])[0] or "").strip()
+        album = str((f.get("album") or [""])[0] or "").strip()
         raw_date = (f.get("date") or f.get("year") or [""])[0]
         return album, _extract_year(raw_date)
     except Exception:
