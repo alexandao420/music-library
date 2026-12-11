@@ -97,7 +97,7 @@ class Desktop:
 
     def _hotkey(self, action):
         handlers = {"play_pause": self.toggle_play, "next": self.player.next, "previous": self.player.previous,
-                    "random": self.random_pick}
+                    "random": self.random_pick, "stop": self.player.stop}
         if action in handlers:
             handlers[action]()
             self.status.set(f"Hotkey: {hotkeys.ACTION_LABELS[action]}")

@@ -24,7 +24,13 @@ KEYS = [
     ("previous", "Left", 0x25),
     ("random", "Down", 0x28),
 ]
-ACTION_LABELS = {"play_pause": "play/pause", "next": "next", "previous": "previous", "random": "random pick"}
+MEDIA_KEYS = [
+    ("play_pause", "Media Play/Pause", 0xB3),
+    ("next", "Media Next", 0xB0),
+    ("previous", "Media Previous", 0xB1),
+    ("stop", "Media Stop", 0xB2),
+]
+ACTION_LABELS = {"play_pause": "play/pause", "next": "next", "previous": "previous", "random": "random pick", "stop": "stop"}
 
 
 def supported():
@@ -78,13 +84,20 @@ class GlobalHotkeys:
         user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
         self._thread_id = kernel32.GetCurrentThreadId()
         ids = {}
-        for n, (action, name, vk) in enumerate(KEYS, 1):
+        nid = 1
+        for action, name, vk in KEYS:
             # hWnd=None ties the hotkey to this thread's message queue; NOREPEAT ignores a held-down key
-            if user32.RegisterHotKey(None, n, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, vk):
-                ids[n] = action
+            if user32.RegisterHotKey(None, nid, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, vk):
+                ids[nid] = action
                 self.registered.append(combo(name))
             else:
                 self.failed.append(combo(name))
+            nid += 1
+        for action, name, vk in MEDIA_KEYS:
+            if user32.RegisterHotKey(None, nid, MOD_NOREPEAT, vk):
+                ids[nid] = action
+                self.registered.append(name)
+            nid += 1
         self._ready.set()
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
