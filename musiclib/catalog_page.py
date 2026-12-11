@@ -26,7 +26,49 @@ def _track_sort_key(r):
     return (album, num, title)
 
 
-def build_artist_tree(tracks, text="", show="all"):
+META_FILTERS = (
+    ("All tags", "all"),
+    ("Missing any tag", "missing_any"),
+    ("No artist", "no_artist"),
+    ("No album", "no_album"),
+    ("No year", "no_year"),
+    ("No genre", "no_genre"),
+)
+_META_LABEL_TO_KEY = {label: key for label, key in META_FILTERS}
+
+
+def _track_matches(r, *, local_filter, metadata, genre_cf, year_filter, words):
+    if local_filter is not None and bool(r["local_path"]) != local_filter:
+        return False
+    raw_artist = str(_row_get(r, "artist", "")).strip()
+    raw_album = str(_row_get(r, "album", "")).strip()
+    raw_year = str(_row_get(r, "year", "")).strip()
+    raw_genre = str(_row_get(r, "genre", "")).strip()
+
+    if metadata == "missing_any" and raw_artist and raw_album and raw_year:
+        return False
+    if metadata == "no_artist" and raw_artist:
+        return False
+    if metadata == "no_album" and raw_album:
+        return False
+    if metadata == "no_year" and raw_year:
+        return False
+    if metadata == "no_genre" and raw_genre:
+        return False
+
+    if genre_cf and raw_genre.casefold() != genre_cf:
+        return False
+    if year_filter and raw_year != year_filter:
+        return False
+
+    if words:
+        hay = fold(f"{raw_artist} {raw_album} {raw_year} {raw_genre} {_row_get(r, 'title', '')}")
+        if not has_words(hay, words):
+            return False
+    return True
+
+
+def build_artist_tree(tracks, text="", show="all", metadata="all", genre="(all)", year="(all)"):
     """Group tracks hierarchically into artists -> albums -> tracks.
 
     Returns a list of artist dicts:
@@ -34,28 +76,33 @@ def build_artist_tree(tracks, text="", show="all"):
     """
     words = search_words(text)
     local_filter = {"all": None, "local": True, "missing": False}[show]
+    genre_cf = "" if not genre or genre == "(all)" else genre.strip().casefold()
+    year_filter = "" if not year or year == "(all)" else year.strip()
 
     artists_map = {}
     for r in tracks:
-        if local_filter is not None and bool(r["local_path"]) != local_filter:
+        if not _track_matches(
+            r,
+            local_filter=local_filter,
+            metadata=metadata,
+            genre_cf=genre_cf,
+            year_filter=year_filter,
+            words=words,
+        ):
             continue
         artist = str(_row_get(r, "artist", "")).strip() or "(Unknown Artist)"
         album = str(_row_get(r, "album", "")).strip() or "(No Album)"
-        year = str(_row_get(r, "year", "")).strip()
-        if words:
-            hay = fold(f"{artist} {album} {year} {_row_get(r, 'title', '')}")
-            if not has_words(hay, words):
-                continue
+        yr = str(_row_get(r, "year", "")).strip()
 
         a_entry = artists_map.setdefault(artist.lower(), {"name": artist, "albums_map": {}, "tracks": []})
         a_entry["tracks"].append(r)
 
         alb_key = album.lower()
         alb_entry = a_entry["albums_map"].setdefault(
-            alb_key, {"name": album, "year": year, "tracks": []}
+            alb_key, {"name": album, "year": yr, "tracks": []}
         )
-        if year and not alb_entry["year"]:
-            alb_entry["year"] = year
+        if yr and not alb_entry["year"]:
+            alb_entry["year"] = yr
         alb_entry["tracks"].append(r)
 
     result = []
@@ -76,29 +123,34 @@ def build_artist_tree(tracks, text="", show="all"):
     return result
 
 
-def build_album_list(tracks, text="", show="all"):
+def build_album_list(tracks, text="", show="all", metadata="all", genre="(all)", year="(all)"):
     """Group tracks into albums with artist, year, track count, local count, and total duration."""
     words = search_words(text)
     local_filter = {"all": None, "local": True, "missing": False}[show]
+    genre_cf = "" if not genre or genre == "(all)" else genre.strip().casefold()
+    year_filter = "" if not year or year == "(all)" else year.strip()
 
     albums_map = {}
     for r in tracks:
-        if local_filter is not None and bool(r["local_path"]) != local_filter:
+        if not _track_matches(
+            r,
+            local_filter=local_filter,
+            metadata=metadata,
+            genre_cf=genre_cf,
+            year_filter=year_filter,
+            words=words,
+        ):
             continue
         artist = str(_row_get(r, "artist", "")).strip() or "(Unknown Artist)"
         album = str(_row_get(r, "album", "")).strip() or "(No Album)"
-        year = str(_row_get(r, "year", "")).strip()
-        if words:
-            hay = fold(f"{album} {artist} {year} {_row_get(r, 'title', '')}")
-            if not has_words(hay, words):
-                continue
+        yr = str(_row_get(r, "year", "")).strip()
 
         key = (album.lower(), artist.lower())
         entry = albums_map.setdefault(
-            key, {"album": album, "artist": artist, "year": year, "tracks": []}
+            key, {"album": album, "artist": artist, "year": yr, "tracks": []}
         )
-        if year and not entry["year"]:
-            entry["year"] = year
+        if yr and not entry["year"]:
+            entry["year"] = yr
         entry["tracks"].append(r)
 
     result = []
@@ -117,6 +169,9 @@ class CatalogPage:
         self.mode = mode
         self.filter = tk.StringVar()
         self.show = tk.StringVar(value="all")
+        self.meta_var = tk.StringVar(value="All tags")
+        self.genre_var = tk.StringVar(value="(all)")
+        self.year_var = tk.StringVar(value="(all)")
         self._node_tracks = {}  # left tree iid -> list[Row]
         self._shown_tracks = []  # right table rows
         self._all_tracks = []
@@ -128,7 +183,28 @@ class CatalogPage:
         for text, val in (("All", "all"), ("Local", "local"), ("Missing", "missing")):
             ttk.Radiobutton(bar, text=text, value=val, variable=self.show, command=self.redraw).pack(side="left", padx=3)
 
-        self.filter_entry = ttk.Entry(bar, textvariable=self.filter, width=30)
+        ttk.Label(bar, text="Tags", style="Dim.TLabel").pack(side="left", padx=(10, 4))
+        self.meta_box = ttk.Combobox(
+            bar,
+            textvariable=self.meta_var,
+            values=[label for label, _ in META_FILTERS],
+            state="readonly",
+            width=15,
+        )
+        self.meta_box.pack(side="left")
+        self.meta_box.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+
+        ttk.Label(bar, text="Genre", style="Dim.TLabel").pack(side="left", padx=(10, 4))
+        self.genre_box = ttk.Combobox(bar, textvariable=self.genre_var, values=["(all)"], state="readonly", width=14)
+        self.genre_box.pack(side="left")
+        self.genre_box.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+
+        ttk.Label(bar, text="Year", style="Dim.TLabel").pack(side="left", padx=(10, 4))
+        self.year_box = ttk.Combobox(bar, textvariable=self.year_var, values=["(all)"], state="readonly", width=7)
+        self.year_box.pack(side="left")
+        self.year_box.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+
+        self.filter_entry = ttk.Entry(bar, textvariable=self.filter, width=24)
         self.filter_entry.pack(side="right")
         ttk.Label(bar, text="Filter", style="Dim.TLabel").pack(side="right", padx=(0, 6))
         self.filter.trace_add("write", lambda *a: self._filter_soon())
@@ -218,8 +294,25 @@ class CatalogPage:
             t.tag_configure("even", background=p["surface"])
             t.tag_configure("odd", background=p["stripe"])
 
+    def _update_facet_values(self):
+        genres = sorted(
+            {str(_row_get(r, "genre", "")).strip() for r in self._all_tracks if str(_row_get(r, "genre", "")).strip()},
+            key=str.casefold,
+        )
+        years = sorted(
+            {str(_row_get(r, "year", "")).strip() for r in self._all_tracks if str(_row_get(r, "year", "")).strip()},
+            reverse=True,
+        )
+        self.genre_box["values"] = ["(all)"] + genres
+        if self.genre_var.get() not in self.genre_box["values"]:
+            self.genre_var.set("(all)")
+        self.year_box["values"] = ["(all)"] + years
+        if self.year_var.get() not in self.year_box["values"]:
+            self.year_var.set("(all)")
+
     def refresh(self):
         self._all_tracks = self.app.lib.tracks()
+        self._update_facet_values()
         self.redraw()
 
     def redraw(self):
@@ -230,9 +323,12 @@ class CatalogPage:
 
         text = self.filter.get()
         show = self.show.get()
+        metadata = _META_LABEL_TO_KEY.get(self.meta_var.get(), "all")
+        genre = self.genre_var.get()
+        year = self.year_var.get()
 
         if self.mode == "artists":
-            groups = build_artist_tree(self._all_tracks, text=text, show=show)
+            groups = build_artist_tree(self._all_tracks, text=text, show=show, metadata=metadata, genre=genre, year=year)
             for idx, a in enumerate(groups):
                 tag = "even" if idx % 2 == 0 else "odd"
                 local_n = sum(1 for t in a["tracks"] if t["local_path"])
@@ -260,7 +356,7 @@ class CatalogPage:
                         tags=("even" if j % 2 == 0 else "odd",),
                     )
         else:
-            albums = build_album_list(self._all_tracks, text=text, show=show)
+            albums = build_album_list(self._all_tracks, text=text, show=show, metadata=metadata, genre=genre, year=year)
             for idx, alb in enumerate(albums):
                 tag = "even" if idx % 2 == 0 else "odd"
                 aid = f"alb:{idx}"
