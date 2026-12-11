@@ -43,19 +43,24 @@ def clean_text(text: str) -> str:
 
 
 def strip_leading_track_num(title: str) -> str:
-    """Remove leading track numbers like '01 - Song' or '01. Song'."""
+    """Remove leading track numbers like '01 - Song', '01. Song', or '01 Song'."""
     s = (title or "").strip()
     s = re.sub(r"^\d{1,3}\s*[-._)]\s*", "", s)
+    # Also strip '01 Artist' when followed by a word (but don't wipe pure numbers like '1999')
+    s = re.sub(r"^\d{1,2}\s+(?=[A-Za-zÀ-ÿ])", "", s)
     return s.strip()
 
 
 def _is_generic_artist(artist: str) -> bool:
-    return (artist or "").strip().lower() in _GENERIC_ARTISTS
+    s = (artist or "").strip().lower()
+    if s in _GENERIC_ARTISTS:
+        return True
+    return bool(re.fullmatch(r"\d{1,3}|(?:track|faixa)\s*\d{1,3}", s))
 
 
 def guess_from_row_and_path(row: dict) -> tuple[str, str]:
     """Return best cleaned (artist, title) guess from current tags, filename, and parent folders."""
-    raw_artist = clean_text(str(row.get("artist") or ""))
+    raw_artist = strip_leading_track_num(clean_text(str(row.get("artist") or "")))
     raw_title = strip_leading_track_num(clean_text(str(row.get("title") or "")))
     local_path = row.get("local_path") or ""
 
@@ -66,7 +71,7 @@ def guess_from_row_and_path(row: dict) -> tuple[str, str]:
         f_artist = clean_text(f_artist)
         f_title = strip_leading_track_num(clean_text(f_title))
 
-        if _is_generic_artist(raw_artist) and f_artist:
+        if _is_generic_artist(raw_artist) and f_artist and not _is_generic_artist(f_artist):
             raw_artist = f_artist
         if (not raw_title or raw_title.lower().startswith("track ")) and f_title:
             raw_title = f_title

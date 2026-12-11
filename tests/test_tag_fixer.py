@@ -41,6 +41,17 @@ class TestTagFixer(unittest.TestCase):
             self.assertEqual(artist, "Pink Floyd")
             self.assertEqual(title, "Time")
 
+            row_num = {"artist": "04", "title": "04 - Alagados", "local_path": str(song)}
+            a2, t2 = tag_fixer.guess_from_row_and_path(row_num)
+            self.assertEqual(a2, "Pink Floyd")
+            self.assertEqual(t2, "Alagados")
+
+            row_pref = {"artist": "01. Chico Buarque", "title": "Construção", "local_path": str(song)}
+            a3, t3 = tag_fixer.guess_from_row_and_path(row_pref)
+            self.assertEqual(a3, "Chico Buarque")
+            self.assertEqual(t3, "Construção")
+
+
     def test_lookup_acoustid_parses_best_recording(self):
         payload = {
             "status": "ok",
