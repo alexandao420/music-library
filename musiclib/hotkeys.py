@@ -46,6 +46,7 @@ class GlobalHotkeys:
         self.on_action = on_action
         self.failed = []        # combos that could not be registered (already used elsewhere)
         self.registered = []
+        self.media_registered = []
         self._thread = None
         self._thread_id = None
         self._ready = threading.Event()
@@ -58,12 +59,12 @@ class GlobalHotkeys:
         """Register the keys. Returns True when at least one is active."""
         if not supported() or self.running:
             return self.running
-        self.failed, self.registered = [], []
+        self.failed, self.registered, self.media_registered = [], [], []
         self._ready.clear()
         self._thread = threading.Thread(target=self._run, name="global-hotkeys", daemon=True)
         self._thread.start()
         self._ready.wait(timeout)
-        return bool(self.registered)
+        return bool(self.registered or self.media_registered)
 
     def stop(self, timeout=2.0):
         t, tid = self._thread, self._thread_id
@@ -74,6 +75,7 @@ class GlobalHotkeys:
             t.join(timeout)
         self._thread = self._thread_id = None
         self.registered = []
+        self.media_registered = []
 
     def _run(self):
         import ctypes
@@ -96,7 +98,7 @@ class GlobalHotkeys:
         for action, name, vk in MEDIA_KEYS:
             if user32.RegisterHotKey(None, nid, MOD_NOREPEAT, vk):
                 ids[nid] = action
-                self.registered.append(name)
+                self.media_registered.append(name)
             nid += 1
         self._ready.set()
         msg = wintypes.MSG()
