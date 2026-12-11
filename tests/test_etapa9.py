@@ -9,7 +9,7 @@ from musiclib.db import Library
 class TestEtapa9(unittest.TestCase):
     def test_export_m3u8_uses_relative_paths_and_skips_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             music_dir = root / "Music" / "Chico Buarque"
             music_dir.mkdir(parents=True)
             f1 = music_dir / "Construção.mp3"
@@ -33,7 +33,7 @@ class TestEtapa9(unittest.TestCase):
 
     def test_export_m3u_keeps_absolute_paths_by_default(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             f1 = (root / "song.mp3").resolve()
             f1.write_bytes(b"mp3")
             lib = Library(str(root / "lib.db"))

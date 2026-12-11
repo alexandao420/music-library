@@ -18,7 +18,7 @@ def playlist_rows(lib, name, smart=None):
 
 def _rel_or_abs(track_path: str, base_dir: Path) -> str:
     try:
-        return os.path.relpath(os.path.abspath(track_path), start=str(base_dir.resolve()))
+        return os.path.relpath(str(Path(track_path).resolve()), start=str(base_dir.resolve()))
     except ValueError:
         # Different drive letters on Windows: cannot make relative, keep original path.
         return track_path
