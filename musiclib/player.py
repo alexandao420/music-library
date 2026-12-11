@@ -5,6 +5,7 @@ pygame's mixer plays mp3, ogg, flac, opus and wav; when `python-vlc` (and VLC) i
 m4a, aac, wma and alac play natively in-app with seek, volume, pause/resume and queue support.
 """
 import os
+import re
 import random
 import time
 from pathlib import Path
@@ -64,6 +65,50 @@ def is_playable(path) -> bool:
     return Path(path).suffix.lower() in supported_formats()
 
 
+_RG_DB_RE = re.compile(r"([+-]?\d+(?:\.\d+)?)")
+
+
+def _replaygain_db(path) -> float | None:
+    """Read ReplayGain track gain in dB from audio tags, clamped to [-18, +12], or None."""
+    try:
+        import mutagen
+
+        f = mutagen.File(str(path), easy=True)
+        raw = None
+        if f is not None and f.tags is not None:
+            for key in ("replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN"):
+                vals = f.get(key)
+                if vals:
+                    raw = str(vals[0] or "").strip()
+                    break
+        if not raw:
+            f_raw = mutagen.File(str(path))
+            if f_raw is not None and f_raw.tags is not None:
+                tags = f_raw.tags
+                for key in (
+                    "TXXX:replaygain_track_gain",
+                    "TXXX:REPLAYGAIN_TRACK_GAIN",
+                    "----:com.apple.iTunes:replaygain_track_gain",
+                    "----:com.apple.iTunes:REPLAYGAIN_TRACK_GAIN",
+                ):
+                    if key in tags and tags[key]:
+                        val = tags[key]
+                        if isinstance(val, list):
+                            val = val[0]
+                        if isinstance(val, (bytes, bytearray)):
+                            raw = val.decode("utf-8", "replace")
+                        else:
+                            raw = str(getattr(val, "text", [val])[0] if hasattr(val, "text") else val)
+                        break
+        if not raw:
+            return None
+        m = _RG_DB_RE.search(raw)
+        if not m:
+            return None
+        return max(-18.0, min(12.0, float(m.group(1))))
+    except Exception:
+        return None
+
 def _length(path):
     try:
         import mutagen
@@ -93,9 +138,11 @@ class Player:
         self.queue = []          # list of sqlite rows / dicts with local_path
         self.index = -1
         self.shuffle = False
+        self.normalize = False
         self.repeat = "off"      # off | all | one
         self.paused = False
         self.volume = 0.8
+        self._track_gain_db = None
         self.duration = None
         self._offset = 0.0       # where the current playback segment started (seconds)
         self._counted = False
@@ -413,6 +460,22 @@ class Player:
             if cur in self._order:
                 self._order.remove(cur)
                 self._order.insert(0, cur)
+    def set_normalize(self, on):
+        self.normalize = bool(on)
+        self._apply_volume()
+
+    def _effective_volume(self) -> float:
+        vol = self.volume
+        if self.normalize and self._track_gain_db is not None:
+            vol *= 10.0 ** (self._track_gain_db / 20.0)
+        return min(1.0, max(0.0, vol))
+
+    def _apply_volume(self):
+        eff = self._effective_volume()
+        if self._backend == "vlc" and self._vlc_mp is not None:
+            self._vlc_mp.audio_set_volume(int(round(eff * 100)))
+        elif self._ready:
+            self._mixer().music.set_volume(eff)
 
     def _pos_in_order(self):
         try:
@@ -438,6 +501,8 @@ class Player:
             return False
 
         self._stop_backends()
+        self._track_gain_db = _replaygain_db(path) if self.normalize else None
+        eff_vol = self._effective_volume()
         try:
             if backend == "vlc":
                 inst, mp = self._vlc()
@@ -445,13 +510,13 @@ class Player:
                 if start > 0:
                     media.add_option(f"start-time={start:.3f}")
                 mp.set_media(media)
-                mp.audio_set_volume(int(round(self.volume * 100)))
+                mp.audio_set_volume(int(round(eff_vol * 100)))
                 if mp.play() == -1:
                     raise RuntimeError("VLC failed to start playback")
             else:
                 m = self._mixer()
                 m.music.load(path)
-                m.music.set_volume(self.volume)
+                m.music.set_volume(eff_vol)
                 m.music.play(start=start)
         except Exception as exc:  # corrupt file / no audio device
             self.on_unplayable(row, str(exc))
@@ -596,10 +661,7 @@ class Player:
 
     def set_volume(self, v):
         self.volume = min(1.0, max(0.0, float(v)))
-        if self._backend == "vlc" and self._vlc_mp is not None:
-            self._vlc_mp.audio_set_volume(int(round(self.volume * 100)))
-        elif self._ready:
-            self._mixer().music.set_volume(self.volume)
+        self._apply_volume()
 
     def position(self):
         """Seconds into the current track."""

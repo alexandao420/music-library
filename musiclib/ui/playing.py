@@ -307,3 +307,12 @@ class Playing:
                 self.refresh()
         except Exception as exc:
             messagebox.showerror("Open", str(exc))
+
+    def _init_playback_prefs(self):
+        norm_on = self.lib.get_setting("normalize_volume", "0") == "1"
+    def _toggle_normalize(self):
+        on = self.normalize_var.get()
+        self.lib.set_setting("normalize_volume", "1" if on else "0")
+        self.player.set_normalize(on)
+        self.status.set(f"ReplayGain volume normalization {'on' if on else 'off'}")
+

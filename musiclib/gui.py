@@ -78,6 +78,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self._build()
         self._init_presence()
         self._init_hotkeys()
+        self._init_playback_prefs()
         self._init_tray()
         self._build_menu()
         self._bind_keys()
@@ -297,6 +298,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_command(label="Next", accelerator="Ctrl+Right", command=self.player.next)
         m.add_command(label="Previous", accelerator="Ctrl+Left", command=self.player.previous)
         m.add_separator()
+        m.add_checkbutton(label="Normalize volume (ReplayGain)", variable=self.normalize_var,
+                          command=self._toggle_normalize)
         m.add_checkbutton(label="Global hotkeys: Ctrl+Alt + Up play/pause, Left/Right previous/next, Down random",
                           variable=self.hotkeys_on, command=self._toggle_hotkeys)
         m.add_separator()
