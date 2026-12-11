@@ -31,7 +31,7 @@ class SidePanel:
         self.preview.bind("<Button-1>", lambda e: self._open_big_cover())
         self.preview_text = tk.StringVar()
         self._preview_caption = ttk.Label(box, textvariable=self.preview_text, style="CardDim.TLabel",
-                                          anchor="center", justify="center", wraplength=PREVIEW)
+                                          anchor="center", justify="center", wraplength=PREVIEW + 40)
         self._preview_caption.pack(fill="x", padx=8, pady=(0, 8))
 
     def _cover_cache_dir(self):
@@ -113,7 +113,7 @@ class SidePanel:
         else:
             img, why = self._cover_image(row["local_path"], PREVIEW)
             def clip(t):  # one line each keeps the layout still
-                return t if len(t) <= 26 else t[:25] + "…"
+                return t if len(t) <= 32 else t[:31] + "…"
 
             text = f"{clip(row['title'])}\n{clip(row['artist'] or 'Unknown artist')}\n" + ("" if img else clip(why))
         text += "\n" * max(0, 2 - text.count("\n"))  # always three lines tall, so the tabs below never jump
