@@ -270,10 +270,11 @@ class MainArea:
         return m
 
     def show_detail(self, row=None):
-        self._update_preview(row)
         if row is not None:
+            self._update_preview(row)
             tid = int(row["id"])
         else:
+            self._update_preview()
             sel = self.tree.selection()
             if len(sel) != 1:
                 self.detail.set("")
