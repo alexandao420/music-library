@@ -45,7 +45,7 @@ class OrganizerTests(unittest.TestCase):
 
     def test_plan_and_apply_moves_duplicates_and_cleans_empty_dirs(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             src_dir = root / "unsorted" / "sub"
             src_dir.mkdir(parents=True)
             dest_dir = root / "organized"
