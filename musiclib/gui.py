@@ -290,6 +290,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_command(label="Organize files into folders...", command=self.organize_files)
         m.add_command(label="Backup database now...", command=self.backup_db)
         m.add_command(label="Forget deleted files (prune)", command=self.prune)
+        m.add_command(label="Find invalid / corrupt files...", command=self.find_invalid_files)
         m.add_command(label="Delete selected songs' files...", command=self.delete_song_files)
         m.add_command(label="Remove selected songs from library...", command=self.remove_from_library)
         m = menu("Online")

@@ -495,3 +495,232 @@ class LibraryTools:
         self.refresh_playlists()
         self.refresh()
         self.status.set(f"Removed {n} song(s) from the library.")
+
+    def find_invalid_files(self):
+        from .. import invalid_files
+        from ..db import Library
+        from .common import _eta
+
+        win = self._toplevel("Find invalid / corrupt files (live)", "1020x580")
+        cancel = threading.Event()
+        pause = threading.Event()
+
+        top = ttk.Frame(win, padding=(10, 8))
+        top.pack(fill="x")
+        status_var = tk.StringVar(value="Preparing invalid file scan...")
+        ttk.Label(top, textvariable=status_var, style="Dim.TLabel").pack(side="left", fill="x", expand=True)
+        resume_btn = ttk.Button(top, text="Resume", style="Accent.TButton", command=lambda: _resume(), state="disabled")
+        resume_btn.pack(side="right", padx=(6, 0))
+        stop_btn = ttk.Button(top, text="Stop", style="Side.TButton", command=lambda: _stop())
+        stop_btn.pack(side="right", padx=(8, 0))
+        pbar = ttk.Progressbar(win, mode="determinate", length=200)
+        pbar.pack(fill="x", padx=10, pady=(0, 6))
+
+        mid = ttk.Frame(win, padding=(10, 0))
+        mid.pack(fill="both", expand=True)
+        cols = ("sel", "track", "reason", "size", "path")
+        tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
+        for cid, title, width, anchor in (
+            ("sel", "Del", 44, "center"),
+            ("track", "Artist - Title", 240, "w"),
+            ("reason", "Reason", 230, "w"),
+            ("size", "Size", 80, "e"),
+            ("path", "File Path", 380, "w"),
+        ):
+            tree.heading(cid, text=title, anchor=anchor)
+            tree.column(cid, width=width, anchor=anchor, stretch=(cid in ("reason", "path")))
+        ysb = ttk.Scrollbar(mid, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ysb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="left", fill="y")
+
+        items_by_iid = {}
+        selected = {}
+        state = {"done": 0, "total": 0, "t0": time.monotonic(), "paused_at": None, "finished": False, "seq": 0}
+
+        def _fmt_size(sz):
+            if sz <= 0:
+                return "0 B"
+            if sz < 1024:
+                return f"{sz} B"
+            if sz < 1024 * 1024:
+                return f"{sz / 1024:.1f} KB"
+            return f"{sz / (1024 * 1024):.1f} MB"
+
+        def _update_status():
+            if not win.winfo_exists():
+                return
+            d, tot = state["done"], state["total"]
+            n_bad = len(items_by_iid)
+            if state["finished"]:
+                prefix = "Stopped" if cancel.is_set() else "Done"
+                status_var.set(f"{prefix}: checked {d}/{tot} file(s) · {n_bad} invalid file(s)")
+            elif pause.is_set():
+                status_var.set(f"Paused: checked {d}/{tot} file(s) · {n_bad} invalid file(s) found")
+            else:
+                eta = ""
+                elapsed = time.monotonic() - state["t0"]
+                if d >= 50 and elapsed > 2.0 and d < tot:
+                    eta = f" · ~{_eta(elapsed / d * (tot - d))} left"
+                status_var.set(f"Checking {d}/{tot} file(s){eta} · {n_bad} invalid file(s) found")
+
+        def _on_count(done, total):
+            if not win.winfo_exists():
+                return
+            state["done"] = done
+            state["total"] = total
+            if total > 0:
+                pbar.configure(maximum=total, value=done)
+            _update_status()
+
+        def _on_found(item):
+            if not win.winfo_exists():
+                return
+            state["seq"] += 1
+            iid = str(state["seq"])
+            items_by_iid[iid] = item
+            selected[iid] = True
+            label = f"{item['artist'] or '?'} - {item['title'] or '?'}"
+            tree.insert(
+                "",
+                "end",
+                iid=iid,
+                values=("☑", label, item["reason"], _fmt_size(item["size"]), item["local_path"]),
+            )
+            _update_status()
+
+        def _toggle(iid):
+            if iid not in selected:
+                return
+            selected[iid] = not selected[iid]
+            vals = list(tree.item(iid, "values"))
+            vals[0] = "☑" if selected[iid] else "☐"
+            tree.item(iid, values=vals)
+
+        tree.bind("<Button-1>", lambda e: _toggle(tree.identify_row(e.y)))
+        tree.bind("<space>", lambda _e: [_toggle(i) for i in tree.selection()])
+
+        def _select_all(flag):
+            for iid in list(selected):
+                selected[iid] = flag
+                vals = list(tree.item(iid, "values"))
+                vals[0] = "☑" if flag else "☐"
+                tree.item(iid, values=vals)
+
+        def _stop():
+            if state["finished"]:
+                return
+            pause.set()
+            state["paused_at"] = time.monotonic()
+            stop_btn.configure(state="disabled")
+            resume_btn.configure(state="normal")
+            _update_status()
+
+        def _resume():
+            if state["finished"]:
+                return
+            if state["paused_at"] is not None:
+                state["t0"] += time.monotonic() - state["paused_at"]
+                state["paused_at"] = None
+            pause.clear()
+            resume_btn.configure(state="disabled")
+            stop_btn.configure(state="normal")
+            _update_status()
+
+        def _on_finish(err=None):
+            if not win.winfo_exists():
+                return
+            state["finished"] = True
+            stop_btn.configure(state="disabled")
+            resume_btn.configure(state="disabled")
+            _update_status()
+            if err:
+                messagebox.showerror("Find invalid files", str(err), parent=win)
+            elif not items_by_iid and not cancel.is_set():
+                messagebox.showinfo("Find invalid files", "No invalid or corrupt audio files found.", parent=win)
+
+        bot = ttk.Frame(win, padding=(10, 8))
+        bot.pack(fill="x")
+        remove_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            bot,
+            text="Also remove from library (otherwise keep as missing)",
+            variable=remove_var,
+        ).pack(anchor="w", pady=(0, 6))
+
+        btn_row = ttk.Frame(bot)
+        btn_row.pack(fill="x")
+        ttk.Button(btn_row, text="Select all", style="Side.TButton", command=lambda: _select_all(True)).pack(side="left")
+        ttk.Button(btn_row, text="Select none", style="Side.TButton", command=lambda: _select_all(False)).pack(side="left", padx=(6, 0))
+
+        def _trash_selected():
+            chosen_iids = [iid for iid, on in selected.items() if on and iid in items_by_iid]
+            if not chosen_iids:
+                return messagebox.showinfo("Delete invalid files", "Select at least one file.", parent=win)
+            if not messagebox.askyesno(
+                "Move to Recycle Bin",
+                f"Move {len(chosen_iids)} invalid file(s) to the {files.BIN}?",
+                icon="warning",
+                default="no",
+                parent=win,
+            ):
+                return
+            chosen = [items_by_iid[iid] for iid in chosen_iids]
+            paths = [it["local_path"] for it in chosen]
+            self.player.let_go(set(paths))
+            backup.backup_database(self.db_path, reason="pre-trash-invalid")
+            left = set(files.trash(paths))
+            gone_items = [it for it in chosen if it["local_path"] not in left]
+            if gone_items:
+                if remove_var.get():
+                    files.remove_tracks(self.lib, [it["track_id"] for it in gone_items])
+                else:
+                    files.forget_files(self.lib, {it["track_id"]: it["local_path"] for it in gone_items})
+            for iid in chosen_iids:
+                if items_by_iid[iid]["local_path"] not in left:
+                    items_by_iid.pop(iid, None)
+                    selected.pop(iid, None)
+                    tree.delete(iid)
+            self._base = None
+            self.refresh_playlists()
+            self.refresh()
+            self.status.set(f"Moved {len(gone_items)} invalid file(s) to the {files.BIN}.")
+            _update_status()
+            if left:
+                messagebox.showwarning(
+                    "Some files could not be moved",
+                    f"{len(left)} file(s) stayed on disk (in use or declined).",
+                    parent=win,
+                )
+
+        ttk.Button(
+            btn_row,
+            text=f"Move selected to {files.BIN}",
+            style="Accent.TButton",
+            command=_trash_selected,
+        ).pack(side="right")
+
+        def _on_close():
+            cancel.set()
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+        def worker():
+            lib = Library(self.db_path)
+            try:
+                invalid_files.scan_invalid_files(
+                    lib,
+                    on_count=lambda d, t: win.after(0, _on_count, d, t) if win.winfo_exists() else None,
+                    on_found=lambda it: win.after(0, _on_found, it) if win.winfo_exists() else None,
+                    cancel=cancel,
+                    pause=pause,
+                )
+            except Exception as exc:
+                win.after(0, _on_finish, exc)
+                return
+            finally:
+                lib.close()
+            win.after(0, _on_finish, None)
+
+        threading.Thread(target=worker, daemon=True).start()
