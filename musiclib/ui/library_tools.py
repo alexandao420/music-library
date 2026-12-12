@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .. import backup
 from .. import dedupe as dd
-from .. import files, importers, stats, tag_lookup, tags
+from .. import files, importers, stats, tag_lookup, tags, tool_history
 from .common import FILE_CHECK_EVERY, _fmt, _import_summary
 
 
@@ -189,6 +189,10 @@ class LibraryTools:
         ttk.Label(top, textvariable=status_var, style="Dim.TLabel").pack(side="left", fill="x", expand=True)
         resume_btn = ttk.Button(top, text="Resume", style="Accent.TButton", command=lambda: _resume(), state="disabled")
         resume_btn.pack(side="right", padx=(6, 0))
+        skip_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(top, text="Skip already checked", variable=skip_var).pack(side="right", padx=(8, 0))
+        reset_btn = ttk.Button(top, text="Reset history", style="Side.TButton", command=lambda: _reset_hist())
+        reset_btn.pack(side="right", padx=(6, 0))
         stop_btn = ttk.Button(top, text="Stop", style="Side.TButton", command=lambda: _stop())
         stop_btn.pack(side="right", padx=(8, 0))
         pbar = ttk.Progressbar(win, mode="determinate", length=200)
@@ -367,10 +371,34 @@ class LibraryTools:
 
         if not fingerprint.fpcalc_path():
             return self._need_fpcalc()
-        self.run_bg("Fingerprinting local files (can take a long time)",
-                    lambda lib, job: "Fingerprinted %d, failed %d" % fingerprint.fingerprint_library(
-                        lib, progress=job, on_count=job.count, cancel=job.cancel), cancellable=True)
+
+        def work(lib, job):
+            skip_fail = tool_history.seen_ids(lib, "fingerprint_fail")
+            fail_buf = []
+
+            def on_fail(tid):
+                fail_buf.append(tid)
+                if len(fail_buf) >= 20:
+                    tool_history.mark_many(lib, "fingerprint_fail", fail_buf, status="fail")
+                    fail_buf.clear()
+
+            try:
+                done, failed = fingerprint.fingerprint_library(
+                    lib,
+                    progress=job,
+                    on_count=job.count,
+                    cancel=job.cancel,
                     pause=job.pause,
+                    skip_ids=skip_fail,
+                    on_fail=on_fail,
+                )
+            finally:
+                if fail_buf:
+                    tool_history.mark_many(lib, "fingerprint_fail", fail_buf, status="fail")
+            skipped_note = f" (skipped {len(skip_fail)} previously failed)" if skip_fail else ""
+            return f"Fingerprinted {done}, failed {failed}{skipped_note}"
+
+        self.run_bg("Fingerprinting local files (can take a long time)", work, cancellable=True)
 
     def _dedupe_dialog(self, groups, how, show_path=False):
         win = self._toplevel(f"{len(groups)} duplicate groups ({how})", "960x520")
@@ -459,12 +487,36 @@ class LibraryTools:
                 return
             target_rows = None
 
-        self.run_bg(
-            "Auto-filling tags & covers",
-            lambda lib, job: tag_lookup.format_autofill_summary(
-                tag_lookup.autofill_library_tags(
+        base_rows = target_rows if target_rows is not None else self.lib.tracks(local=True)
+        unseen_rows = tool_history.filter_unseen(self.lib, "autofill_tags", base_rows)
+        if not unseen_rows and base_rows:
+            if messagebox.askyesno(
+                "Auto-fill tags & covers",
+                "All selected tracks were already checked by Auto-fill before.\n"
+                "Reset history and check them again?",
+            ):
+                tool_history.clear_history(self.lib, "autofill_tags")
+                unseen_rows = base_rows
+            else:
+                return
+
+        def work(lib, job):
+            checked_buf = []
+
+            def flush():
+                if checked_buf:
+                    tool_history.mark_many(lib, "autofill_tags", checked_buf)
+                    checked_buf.clear()
+
+            def on_checked(tid):
+                checked_buf.append(tid)
+                if len(checked_buf) >= 20:
+                    flush()
+
+            try:
+                res = tag_lookup.autofill_library_tags(
                     lib,
-                    rows=target_rows,
+                    rows=unseen_rows,
                     overwrite=False,
                     fetch_cover=True,
                     progress=job,
@@ -473,9 +525,11 @@ class LibraryTools:
                     pause=job.pause,
                     on_checked=on_checked,
                 )
-            ),
-            cancellable=True,
-        )
+            finally:
+                flush()
+            return tag_lookup.format_autofill_summary(res)
+
+        self.run_bg("Auto-filling tags & covers", work, cancellable=True)
 
     def remove_from_library(self, rows=None):
         rows = rows if rows is not None else self._selected_rows()
@@ -709,13 +763,33 @@ class LibraryTools:
 
         win.protocol("WM_DELETE_WINDOW", _on_close)
 
+        def _reset_hist():
+            n = tool_history.clear_history(self.lib, "invalid_files")
+            status_var.set(f"Cleared history for {n} file(s). Re-open to scan all files again.")
+
+        skip_ids = tool_history.seen_ids(self.lib, "invalid_files") if skip_var.get() else set()
+
         def worker():
             lib = Library(self.db_path)
+            checked_buf = []
+
+            def flush():
+                if checked_buf:
+                    tool_history.mark_many(lib, "invalid_files", checked_buf)
+                    checked_buf.clear()
+
+            def on_checked(tid):
+                checked_buf.append(tid)
+                if len(checked_buf) >= 50:
+                    flush()
+
             try:
                 invalid_files.scan_invalid_files(
                     lib,
+                    skip_ids=skip_ids,
                     on_count=lambda d, t: win.after(0, _on_count, d, t) if win.winfo_exists() else None,
                     on_found=lambda it: win.after(0, _on_found, it) if win.winfo_exists() else None,
+                    on_checked=on_checked,
                     cancel=cancel,
                     pause=pause,
                 )
@@ -723,7 +797,10 @@ class LibraryTools:
                 win.after(0, _on_finish, exc)
                 return
             finally:
-                lib.close()
+                try:
+                    flush()
+                finally:
+                    lib.close()
             win.after(0, _on_finish, None)
 
         threading.Thread(target=worker, daemon=True).start()

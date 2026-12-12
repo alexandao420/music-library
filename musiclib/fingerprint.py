@@ -107,6 +107,8 @@ def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=No
     rows = lib.conn.execute(
         "SELECT id,artist,title,local_path FROM tracks WHERE local_path IS NOT NULL AND fingerprint IS NULL"
     ).fetchall()
+    if skip_ids:
+        rows = [r for r in rows if int(r["id"]) not in skip_ids]
     if limit:
         rows = rows[:limit]
     done = failed = 0
@@ -125,6 +127,8 @@ def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=No
             dur, fp = compute(r["local_path"], exe)
         except Exception as exc:
             failed += 1
+            if on_fail:
+                on_fail(r["id"])
             if progress:
                 progress(f"[fingerprint fail] {r['artist']} - {r['title']}: {exc}")
             continue

@@ -209,6 +209,7 @@ def plan_fixes(
     use_online: bool = True,
     on_progress=None,
     on_proposal=None,
+    on_checked=None,
     cancel=None,
     pause=None,
 ) -> list[dict]:
@@ -295,6 +296,8 @@ def plan_fixes(
             or new_name != cur_name
             or bool(cover_url)
         )
+        if on_checked and row.get("id") is not None:
+            on_checked(row["id"])
         if not changed:
             continue
 

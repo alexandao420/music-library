@@ -42,8 +42,10 @@ def scan_invalid_files(
     lib,
     *,
     include_missing: bool = False,
+    skip_ids=None,
     on_count=None,
     on_found=None,
+    on_checked=None,
     cancel=None,
     pause=None,
 ) -> list[dict]:
@@ -51,6 +53,8 @@ def scan_invalid_files(
     rows = lib.conn.execute(
         "SELECT id, artist, title, local_path FROM tracks WHERE local_path IS NOT NULL ORDER BY id"
     ).fetchall()
+    if skip_ids:
+        rows = [r for r in rows if int(r["id"]) not in skip_ids]
     total = len(rows)
     if on_count:
         on_count(0, total)
@@ -86,6 +90,8 @@ def scan_invalid_files(
             if on_found:
                 on_found(item)
 
+        if on_checked:
+            on_checked(r["id"])
         now = time.monotonic()
         if on_count and (now - last_report >= 0.08 or idx == total):
             on_count(idx, total)

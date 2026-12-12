@@ -294,6 +294,7 @@ def autofill_library_tags(
     on_count=None,
     cancel=None,
     pause=None,
+    on_checked=None,
 ) -> dict:
     """Look up missing metadata & cover art online and save to both audio files and SQLite."""
     cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
@@ -334,6 +335,8 @@ def autofill_library_tags(
             break
         if on_count:
             on_count(idx, total)
+        if on_checked:
+            on_checked(r["id"])
 
         path = Path(r["local_path"])
         if not path.is_file():

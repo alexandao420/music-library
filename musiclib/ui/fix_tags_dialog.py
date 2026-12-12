@@ -3,7 +3,7 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from .. import fingerprint, tag_fixer, theme
+from .. import fingerprint, tag_fixer, theme, tool_history
 from ..db import Library
 
 
@@ -57,8 +57,26 @@ class FixTagsDialog:
             variable=self.use_online,
         ).pack(side="left")
 
-        self.scope_var = tk.StringVar(value="selected" if len(self.rows) < len(app.lib.tracks()) else "all")
-        ttk.Label(r2, text=f"Tracks to scan: {len(self.rows)}", style="Dim.TLabel").pack(side="left", padx=(16, 8))
+        self.skip_checked_var = tk.BooleanVar(value=True)
+        self.skip_checked_var.trace_add("write", lambda *_: self._refresh_pending_label())
+        ttk.Checkbutton(
+            r2,
+            text="Skip already checked",
+            variable=self.skip_checked_var,
+        ).pack(side="left", padx=(14, 6))
+
+        ttk.Label(r2, text="Batch:", style="Dim.TLabel").pack(side="left", padx=(6, 4))
+        self.limit_var = tk.StringVar(value="All")
+        ttk.Combobox(
+            r2,
+            textvariable=self.limit_var,
+            values=("All", "50", "100", "250", "500", "1000"),
+            state="readonly",
+            width=6,
+        ).pack(side="left", padx=(0, 8))
+
+        self.pending_var = tk.StringVar()
+        ttk.Label(r2, textvariable=self.pending_var, style="Dim.TLabel").pack(side="left", padx=(4, 8))
 
         self.analyze_btn = ttk.Button(r2, text="Analyze", style="Accent.TButton", command=self._start_analyze)
         self.analyze_btn.pack(side="right")
@@ -66,6 +84,8 @@ class FixTagsDialog:
         self.cancel_btn.pack(side="right", padx=(0, 6))
         self.pause_btn = ttk.Button(r2, text="Pause", style="Side.TButton", command=self._toggle_pause, state="disabled")
         self.pause_btn.pack(side="right", padx=(0, 6))
+        ttk.Button(r2, text="Reset history", style="Side.TButton", command=self._reset_history).pack(side="right", padx=(0, 10))
+        self._refresh_pending_label()
 
         # Status & progress
         self.status_var = tk.StringVar(value="Click Analyze to scan tags and filenames. Nothing is changed until you click Apply.")
@@ -117,6 +137,18 @@ class FixTagsDialog:
             self._cancel.set()
         self.win.destroy()
 
+    def _refresh_pending_label(self):
+        seen = tool_history.seen_ids(self.app.lib, "fix_tags")
+        pending = sum(1 for r in self.rows if int(r["id"]) not in seen)
+        self.pending_var.set(f"Pending: {pending}/{len(self.rows)}")
+
+    def _reset_history(self):
+        if self._busy:
+            return
+        n = tool_history.clear_history(self.app.lib, "fix_tags")
+        self._refresh_pending_label()
+        self.status_var.set(f"Cleared history for {n} track(s). All {len(self.rows)} tracks are pending again.")
+
     def _toggle_pause(self):
         if not self._busy or self._pause is None:
             return
@@ -162,6 +194,20 @@ class FixTagsDialog:
                 parent=self.win,
             )
 
+        rows = list(self.rows)
+        if self.skip_checked_var.get():
+            rows = tool_history.filter_unseen(self.app.lib, "fix_tags", rows)
+        lim_txt = self.limit_var.get().strip()
+        if lim_txt.isdigit():
+            rows = rows[: int(lim_txt)]
+        if not rows:
+            messagebox.showinfo(
+                "Identify & fix tags",
+                "All selected tracks were already checked.\nUncheck 'Skip already checked' or click 'Reset history' to scan again.",
+                parent=self.win,
+            )
+            return
+
         self._cancel = threading.Event()
         self._pause = threading.Event()
         self._mode = "analyze"
@@ -172,11 +218,19 @@ class FixTagsDialog:
 
         use_aid = self.use_acoustid.get() and bool(api_key)
         use_on = self.use_online.get()
-        rows = list(self.rows)
         cancel = self._cancel
         pause = self._pause
+        db_path = self.app.db_path
 
         def worker():
+            checked_buf = []
+            wlib = Library(db_path)
+
+            def flush_checked():
+                if checked_buf:
+                    tool_history.mark_many(wlib, "fix_tags", checked_buf)
+                    checked_buf.clear()
+
             def on_prog(i, n, name):
                 if cancel.is_set():
                     return
@@ -192,6 +246,11 @@ class FixTagsDialog:
                     return
                 self.win.after(0, lambda p=prop: self._append_proposal(p))
 
+            def on_checked(tid):
+                checked_buf.append(tid)
+                if len(checked_buf) >= 15:
+                    flush_checked()
+
             try:
                 tag_fixer.plan_fixes(
                     rows,
@@ -200,12 +259,18 @@ class FixTagsDialog:
                     use_online=use_on,
                     on_progress=on_prog,
                     on_proposal=on_prop,
+                    on_checked=on_checked,
                     cancel=cancel,
                     pause=pause,
                 )
             except Exception as exc:
                 self.win.after(0, lambda exc=exc: self._worker_error("Analyze failed", exc))
                 return
+            finally:
+                try:
+                    flush_checked()
+                finally:
+                    wlib.close()
             self.win.after(0, lambda: self._finish_analyze(cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -240,6 +305,7 @@ class FixTagsDialog:
             return
         self._mode = "idle"
         self._set_busy(False)
+        self._refresh_pending_label()
         prefix = "Cancelled. " if cancelled else ""
         self.status_var.set(f"{prefix}Found {len(self.proposals)} track(s) with suggested fixes. Click a row to toggle.")
 
