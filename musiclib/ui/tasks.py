@@ -38,9 +38,16 @@ class Tasks:
     def _progress_start(self, label, cancellable):
         self._progress_label = label
         self._progress_t0 = time.monotonic()
+        self._progress_paused_at = None
         self.progress_text.set(label)
         self.progress.configure(mode="indeterminate")
         self.progress.start(12)
+        if hasattr(self, "pause_btn"):
+            self.pause_btn.configure(text="Pause", state="normal")
+            if cancellable:
+                self.pause_btn.pack(side="left", padx=(0, 4), pady=1)
+            else:
+                self.pause_btn.pack_forget()
         self.cancel_btn.configure(state="normal")
         if cancellable:
             self.cancel_btn.pack(side="left", padx=(0, 6), pady=1)
@@ -60,16 +67,42 @@ class Tasks:
         if done >= 3 and elapsed > 3 and done < total:
             eta = f" · about {_eta(elapsed / done * (total - done))} left"
         cancelling = self._job is not None and self._job.cancel.is_set()
-        self.progress_text.set(f"{'Cancelling... ' if cancelling else ''}{self._progress_label}: {done}/{total}{eta}")
+        paused = self._job is not None and self._job.pause.is_set()
+        prefix = "Cancelling... " if cancelling else ("Paused · " if paused else "")
+        self.progress_text.set(f"{prefix}{self._progress_label}: {done}/{total}{eta}")
 
     def _progress_end(self):
         self.progress.stop()
         self.progress_box.pack_forget()
         self.progress_text.set("")
 
+    def _toggle_pause_job(self):
+        if self._job is None or self._job.cancel.is_set():
+            return
+        if self._job.pause.is_set():
+            if getattr(self, "_progress_paused_at", None) is not None:
+                self._progress_t0 += time.monotonic() - self._progress_paused_at
+                self._progress_paused_at = None
+            self._job.pause.clear()
+            if hasattr(self, "pause_btn"):
+                self.pause_btn.configure(text="Pause")
+            self.status.set(f"Resumed: {self._progress_label}")
+        else:
+            self._job.pause.set()
+            self._progress_paused_at = time.monotonic()
+            if hasattr(self, "pause_btn"):
+                self.pause_btn.configure(text="Resume")
+            cur = self.progress_text.get()
+            if not cur.startswith("Paused"):
+                self.progress_text.set(f"Paused · {cur}")
+            self.status.set(f"Paused: {self._progress_label}")
+
     def _cancel_job(self):
         if self._job is not None and not self._job.cancel.is_set():
             self._job.cancel.set()
+            self._job.pause.clear()
+            if hasattr(self, "pause_btn"):
+                self.pause_btn.configure(state="disabled")
             self.cancel_btn.configure(state="disabled")
             self.progress_text.set("Cancelling... (tracks already in progress finish first)")
 

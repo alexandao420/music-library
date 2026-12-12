@@ -370,6 +370,7 @@ class LibraryTools:
         self.run_bg("Fingerprinting local files (can take a long time)",
                     lambda lib, job: "Fingerprinted %d, failed %d" % fingerprint.fingerprint_library(
                         lib, progress=job, on_count=job.count, cancel=job.cancel), cancellable=True)
+                    pause=job.pause,
 
     def _dedupe_dialog(self, groups, how, show_path=False):
         win = self._toplevel(f"{len(groups)} duplicate groups ({how})", "960x520")
@@ -469,6 +470,8 @@ class LibraryTools:
                     progress=job,
                     on_count=job.count,
                     cancel=job.cancel,
+                    pause=job.pause,
+                    on_checked=on_checked,
                 )
             ),
             cancellable=True,

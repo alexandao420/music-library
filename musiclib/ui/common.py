@@ -30,7 +30,15 @@ class _Job:
     def __init__(self, q):
         self._q = q
         self.cancel = threading.Event()
+        self.pause = threading.Event()
         self._last = 0.0
+
+    def wait_if_paused(self):
+        while self.pause.is_set():
+            if self.cancel.is_set():
+                return True
+            time.sleep(0.05)
+        return self.cancel.is_set()
 
     def __call__(self, message):
         self._q.put(("log", message))

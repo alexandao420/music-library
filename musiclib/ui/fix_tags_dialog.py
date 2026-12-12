@@ -16,6 +16,7 @@ class FixTagsDialog:
         self.proposals = []
         self.selected = {}  # iid -> bool
         self._cancel = None
+        self._pause = None
         self._busy = False
         self._mode = "idle"
 
@@ -63,6 +64,8 @@ class FixTagsDialog:
         self.analyze_btn.pack(side="right")
         self.cancel_btn = ttk.Button(r2, text="Cancel", style="Side.TButton", command=self._cancel_work, state="disabled")
         self.cancel_btn.pack(side="right", padx=(0, 6))
+        self.pause_btn = ttk.Button(r2, text="Pause", style="Side.TButton", command=self._toggle_pause, state="disabled")
+        self.pause_btn.pack(side="right", padx=(0, 6))
 
         # Status & progress
         self.status_var = tk.StringVar(value="Click Analyze to scan tags and filenames. Nothing is changed until you click Apply.")
@@ -114,7 +117,21 @@ class FixTagsDialog:
             self._cancel.set()
         self.win.destroy()
 
+    def _toggle_pause(self):
+        if not self._busy or self._pause is None:
+            return
+        if self._pause.is_set():
+            self._pause.clear()
+            self.pause_btn.configure(text="Pause")
+            self.status_var.set(f"Resumed ({len(self.proposals)} found)...")
+        else:
+            self._pause.set()
+            self.pause_btn.configure(text="Resume")
+            self.status_var.set(f"Paused ({len(self.proposals)} found). Click Resume to continue or Apply Selected.")
+
     def _cancel_work(self):
+        if self._pause is not None:
+            self._pause.clear()
         if self._cancel is not None:
             self._cancel.set()
             self.status_var.set("Cancelling...")
@@ -124,6 +141,7 @@ class FixTagsDialog:
         state_idle = "disabled" if busy else "normal"
         self.analyze_btn.configure(state=state_idle)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
+        self.pause_btn.configure(state="normal" if (busy and not applying) else "disabled", text="Pause")
         if applying or not self.proposals:
             self.apply_btn.configure(state="disabled")
         else:
@@ -145,6 +163,7 @@ class FixTagsDialog:
             )
 
         self._cancel = threading.Event()
+        self._pause = threading.Event()
         self._mode = "analyze"
         self._set_busy(True)
         self.tree.delete(*self.tree.get_children())
@@ -155,6 +174,7 @@ class FixTagsDialog:
         use_on = self.use_online.get()
         rows = list(self.rows)
         cancel = self._cancel
+        pause = self._pause
 
         def worker():
             def on_prog(i, n, name):
@@ -181,6 +201,7 @@ class FixTagsDialog:
                     on_progress=on_prog,
                     on_proposal=on_prop,
                     cancel=cancel,
+                    pause=pause,
                 )
             except Exception as exc:
                 self.win.after(0, lambda exc=exc: self._worker_error("Analyze failed", exc))

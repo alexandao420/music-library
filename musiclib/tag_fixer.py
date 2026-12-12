@@ -210,6 +210,7 @@ def plan_fixes(
     on_progress=None,
     on_proposal=None,
     cancel=None,
+    pause=None,
 ) -> list[dict]:
     """Analyze tracks and return proposed tag/filename fixes."""
     items = [_row_dict(r) for r in rows if (_row_dict(r).get("local_path") or "").strip()]
@@ -217,6 +218,10 @@ def plan_fixes(
     proposals: list[dict] = []
 
     for idx, row in enumerate(items, 1):
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
         if cancel is not None and cancel.is_set():
             break
         local_path = row["local_path"]

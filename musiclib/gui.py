@@ -124,6 +124,9 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         ttk.Label(self.progress_box, textvariable=self.progress_text, style="Status.TLabel").pack(side="left", padx=(0, 6))
         self.progress = ttk.Progressbar(self.progress_box, length=180, mode="determinate")
         self.progress.pack(side="left", padx=(0, 8))
+        self.pause_btn = ttk.Button(self.progress_box, text="Pause", style="Side.TButton", width=8,
+                                    command=self._toggle_pause_job)
+        self.pause_btn.pack(side="left", padx=(0, 4), pady=1)
         self.cancel_btn = ttk.Button(self.progress_box, text="Cancel", style="Side.TButton", width=8,
                                      command=self._cancel_job)
         self.cancel_btn.pack(side="left", padx=(0, 6), pady=1)

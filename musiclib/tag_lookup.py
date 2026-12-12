@@ -293,6 +293,7 @@ def autofill_library_tags(
     progress=None,
     on_count=None,
     cancel=None,
+    pause=None,
 ) -> dict:
     """Look up missing metadata & cover art online and save to both audio files and SQLite."""
     cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
@@ -324,6 +325,10 @@ def autofill_library_tags(
 
     total = len(rows)
     for idx, r in enumerate(rows):
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
         if cancel is not None and cancel.is_set():
             summary["cancelled"] = True
             break

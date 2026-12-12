@@ -98,7 +98,7 @@ def _similarity_bigint(ia, la, ib, lb, max_offset=8, min_overlap=60, stop_at=Non
     return best
 
 
-def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=None):
+def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=None, pause=None, skip_ids=None, on_fail=None):
     """Compute and store fingerprints for local files that lack one. Returns (done, failed)."""
     exe = fpcalc_path()
     if not exe:
@@ -111,6 +111,10 @@ def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=No
         rows = rows[:limit]
     done = failed = 0
     for n, r in enumerate(rows):
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
         if cancel is not None and cancel.is_set():
             break
         if on_count:
