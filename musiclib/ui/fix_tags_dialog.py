@@ -17,6 +17,7 @@ class FixTagsDialog:
         self.selected = {}  # iid -> bool
         self._cancel = None
         self._busy = False
+        self._mode = "idle"
 
         self.win = win = app._toplevel("Identify & fix tags and filenames", "1040x620")
         win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -118,12 +119,12 @@ class FixTagsDialog:
             self._cancel.set()
             self.status_var.set("Cancelling...")
 
-    def _set_busy(self, busy: bool):
+    def _set_busy(self, busy: bool, *, applying: bool = False):
         self._busy = busy
         state_idle = "disabled" if busy else "normal"
         self.analyze_btn.configure(state=state_idle)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
-        if busy or not self.proposals:
+        if applying or not self.proposals:
             self.apply_btn.configure(state="disabled")
         else:
             self.apply_btn.configure(state="normal")
@@ -144,6 +145,7 @@ class FixTagsDialog:
             )
 
         self._cancel = threading.Event()
+        self._mode = "analyze"
         self._set_busy(True)
         self.tree.delete(*self.tree.get_children())
         self.proposals = []
@@ -156,21 +158,34 @@ class FixTagsDialog:
 
         def worker():
             def on_prog(i, n, name):
-                self.win.after(0, lambda i=i, n=n, name=name: self.status_var.set(f"Analyzing {i}/{n}: {name}"))
+                if cancel.is_set():
+                    return
+                self.win.after(
+                    0,
+                    lambda i=i, n=n, name=name: self.status_var.set(
+                        f"Analyzing {i}/{n} ({len(self.proposals)} found): {name}"
+                    ),
+                )
+
+            def on_prop(prop):
+                if cancel.is_set():
+                    return
+                self.win.after(0, lambda p=prop: self._append_proposal(p))
 
             try:
-                props = tag_fixer.plan_fixes(
+                tag_fixer.plan_fixes(
                     rows,
                     acoustid_key=api_key,
                     use_acoustid=use_aid,
                     use_online=use_on,
                     on_progress=on_prog,
+                    on_proposal=on_prop,
                     cancel=cancel,
                 )
             except Exception as exc:
                 self.win.after(0, lambda exc=exc: self._worker_error("Analyze failed", exc))
                 return
-            self.win.after(0, lambda: self._finish_analyze(props, cancel.is_set()))
+            self.win.after(0, lambda: self._finish_analyze(cancel.is_set()))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -181,26 +196,31 @@ class FixTagsDialog:
         self.status_var.set(f"{title}: {exc}")
         messagebox.showerror(title, str(exc), parent=self.win)
 
-    def _finish_analyze(self, props, cancelled: bool):
+    def _append_proposal(self, p: dict):
         if not self.win.winfo_exists():
             return
-        self.proposals = props
-        self.selected = {}
-        for idx, p in enumerate(props):
-            iid = str(idx)
-            self.selected[iid] = True
-            cur_meta = f"{p['cur_artist'] or '?'} - {p['cur_title'] or '?'}"
-            new_meta = f"{p['new_artist'] or '?'} - {p['new_title'] or '?'}"
-            alb_yr = p["new_album"] + (f" ({p['new_year']})" if p["new_year"] else "")
-            self.tree.insert(
-                "",
-                "end",
-                iid=iid,
-                values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], p["source"]),
-            )
+        idx = len(self.proposals)
+        self.proposals.append(p)
+        iid = str(idx)
+        self.selected[iid] = True
+        cur_meta = f"{p['cur_artist'] or '?'} - {p['cur_title'] or '?'}"
+        new_meta = f"{p['new_artist'] or '?'} - {p['new_title'] or '?'}"
+        alb_yr = p["new_album"] + (f" ({p['new_year']})" if p["new_year"] else "")
+        self.tree.insert(
+            "",
+            "end",
+            iid=iid,
+            values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], p["source"]),
+        )
+        self.apply_btn.configure(state="normal")
+
+    def _finish_analyze(self, cancelled: bool):
+        if not self.win.winfo_exists() or self._mode != "analyze":
+            return
+        self._mode = "idle"
         self._set_busy(False)
         prefix = "Cancelled. " if cancelled else ""
-        self.status_var.set(f"{prefix}Found {len(props)} track(s) with suggested fixes. Click a row to toggle.")
+        self.status_var.set(f"{prefix}Found {len(self.proposals)} track(s) with suggested fixes. Click a row to toggle.")
 
     def _toggle_iid(self, iid: str):
         if iid not in self.selected:
@@ -227,14 +247,17 @@ class FixTagsDialog:
             self.tree.item(iid, values=vals)
 
     def _start_apply(self):
-        if self._busy:
-            return
+        if self._busy and self._cancel is not None:
+            # Stop ongoing analyze scan so we can safely apply selected partial results
+            self._cancel.set()
+            self._busy = False
         chosen = [self.proposals[int(iid)] for iid, on in self.selected.items() if on]
         if not chosen:
             return messagebox.showinfo("Fix tags", "Select at least one track to apply.", parent=self.win)
 
+        self._mode = "apply"
         self._cancel = threading.Event()
-        self._set_busy(True)
+        self._set_busy(True, applying=True)
         write_tags = self.write_tags_var.get()
         rename_files = self.rename_var.get()
         fetch_cover = self.cover_var.get()
@@ -269,6 +292,7 @@ class FixTagsDialog:
     def _finish_apply(self, res: dict):
         if not self.win.winfo_exists():
             return
+        self._mode = "idle"
         done_ids = {d.get("track_id") for d in res.get("details") or []}
         if done_ids:
             remaining = []

@@ -207,6 +207,7 @@ def plan_fixes(
     use_acoustid: bool = True,
     use_online: bool = True,
     on_progress=None,
+    on_proposal=None,
     cancel=None,
 ) -> list[dict]:
     """Analyze tracks and return proposed tag/filename fixes."""
@@ -291,28 +292,31 @@ def plan_fixes(
         if not changed:
             continue
 
-        proposals.append(
-            {
-                "track_id": row["id"],
-                "local_path": local_path,
-                "cur_artist": cur_artist,
-                "cur_title": cur_title,
-                "cur_album": cur_album,
-                "cur_year": cur_year,
-                "cur_genre": cur_genre,
-                "new_artist": new_artist,
-                "new_title": new_title,
-                "new_album": new_album,
-                "new_year": new_year,
-                "new_genre": new_genre,
-                "new_track_number": new_track_num,
-                "cover_url": cover_url,
-                "cur_filename": cur_name,
-                "new_filename": new_name,
-                "source": source,
-                "score": score,
-            }
-        )
+        prop = {
+            "track_id": row["id"],
+            "local_path": local_path,
+            "cur_artist": cur_artist,
+            "cur_title": cur_title,
+            "cur_album": cur_album,
+            "cur_year": cur_year,
+            "cur_genre": cur_genre,
+            "new_artist": new_artist,
+            "new_title": new_title,
+            "new_album": new_album,
+            "new_year": new_year,
+            "new_genre": new_genre,
+            "new_track_number": new_track_num,
+            "cover_url": cover_url,
+            "cur_filename": cur_name,
+            "new_filename": new_name,
+            "source": source,
+            "score": score,
+        }
+        proposals.append(prop)
+        if on_proposal:
+            on_proposal(prop)
+        if idx % 10 == 0:
+            time.sleep(0.001)
 
     return proposals
 

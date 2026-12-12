@@ -71,6 +71,23 @@ class TestFingerprintLive(unittest.TestCase):
             finally:
                 lib.close()
 
+    def test_plan_fixes_streams_on_proposal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            song = root / "Pink Floyd" / "Dark Side" / "01 - Time (Official Audio).mp3"
+            song.parent.mkdir(parents=True)
+            song.write_bytes(b"mp3")
+
+            streamed = []
+            rows = [{"id": 1, "artist": "01", "title": "01 - Time (Official Audio)", "local_path": str(song)}]
+            props = tag_fixer.plan_fixes(
+                rows,
+                use_acoustid=False,
+                use_online=False,
+                on_proposal=streamed.append,
+            )
+            self.assertEqual(len(props), 1)
+            self.assertEqual(streamed, props)
 
 
 
