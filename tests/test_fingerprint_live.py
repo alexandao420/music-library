@@ -128,5 +128,45 @@ class TestFingerprintLive(unittest.TestCase):
                 lib.close()
 
 
+
+    def test_apply_fixes_fetches_cover_via_tag_lookup_fetch_bytes(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            song = root / "01 - Track.mp3"
+            song.write_bytes(b"mp3")
+            lib = Library(root / "lib.db")
+            try:
+                with lib.tx():
+                    lib.conn.execute(
+                        "INSERT INTO tracks(key,artist,title,local_path) VALUES(?,?,?,?)",
+                        ("k1", "01", "Track", str(song)),
+                    )
+                prop = {
+                    "track_id": 1,
+                    "local_path": str(song),
+                    "cur_artist": "01",
+                    "cur_title": "Track",
+                    "new_artist": "Artist",
+                    "new_title": "Track",
+                    "new_album": "Album",
+                    "new_year": "2020",
+                    "new_genre": "Rock",
+                    "new_track_number": "1",
+                    "cover_url": "https://example.com/cover.jpg",
+                    "cur_filename": "01 - Track.mp3",
+                    "new_filename": "Artist - Track.mp3",
+                    "source": "iTunes",
+                }
+                with mock.patch.object(tag_fixer.tag_lookup, "_fetch_bytes", return_value=b"jpg") as m_fetch,                      mock.patch.object(tag_fixer, "_write_tags_overwrite", return_value=True):
+                    res = tag_fixer.apply_fixes(lib, [prop], write_tags=True, rename_files=True, fetch_cover=True)
+                m_fetch.assert_called_once_with("https://example.com/cover.jpg")
+                self.assertEqual(res["applied"], 1)
+                self.assertEqual(res["failed"], [])
+            finally:
+                lib.close()
+
+
 if __name__ == "__main__":
     unittest.main()

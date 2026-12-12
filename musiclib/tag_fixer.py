@@ -409,7 +409,7 @@ def apply_fixes(
             if write_tags:
                 cover = None
                 if fetch_cover and prop.get("cover_url"):
-                    cover = tag_lookup._get_bytes(prop["cover_url"])
+                    cover = tag_lookup._fetch_bytes(prop["cover_url"])
                 if _write_tags_overwrite(cur_path, prop, cover):
                     tags_written += 1
                     did_tag = True
