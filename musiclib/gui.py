@@ -9,7 +9,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import catalog_page, menus, playlist_page, smart, theme, tray
+from . import catalog_page, menus, playlist_page, smart, theme, tray, visualizer_page
 from . import player as audio
 from .db import Library, beside, default_path
 from .ui import placement
@@ -136,10 +136,10 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         row.pack(side="top", fill="x")
         # Songs | Playlists: which page fills the main area; each brings its own bar of filters
         saved_view = self.lib.get_setting("view")
-        self.view = tk.StringVar(value=saved_view if saved_view in ("songs", "playlists", "artists", "albums") else "songs")
+        self.view = tk.StringVar(value=saved_view if saved_view in ("songs", "playlists", "artists", "albums", "visualizer") else "songs")
         switch = ttk.Frame(row)
         switch.pack(side="left", padx=(0, 14))
-        for text, val in (("Songs", "songs"), ("Playlists", "playlists"), ("Artists", "artists"), ("Albums", "albums")):
+        for text, val in (("Songs", "songs"), ("Playlists", "playlists"), ("Artists", "artists"), ("Albums", "albums"), ("Visualizer", "visualizer")):
             ttk.Radiobutton(switch, text=text, value=val, variable=self.view, style="Seg.TRadiobutton",
                             takefocus=False, command=self._show_view).pack(side="left")
         self._songs_bar = top = ttk.Frame(row)
@@ -205,6 +205,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.pl_page = playlist_page.PlaylistsPage(self, row, main)
         self.artists_page = catalog_page.CatalogPage(self, row, main, mode="artists")
         self.albums_page = catalog_page.CatalogPage(self, row, main, mode="albums")
+        self.visualizer_page = visualizer_page.VisualizerPage(self, row, main)
 
         def section(text):
             ttk.Label(actions, text=text.upper(), style="Section.TLabel").pack(anchor="w", pady=(8, 2))
@@ -330,6 +331,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
                           command=self._show_view)
         m.add_radiobutton(label="Albums", variable=self.view, value="albums", accelerator="Ctrl+4",
                           command=self._show_view)
+        m.add_radiobutton(label="Visualizer", variable=self.view, value="visualizer", accelerator="Ctrl+5",
+                          command=self._show_view)
         m.add_separator()
         m.add_command(label="Switch dark / light theme", command=self.toggle_theme)
         size_menu = self._new_menu()
@@ -379,6 +382,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.bind_all("<Control-Key-2>", lambda e: self.set_view("playlists"))
         self.bind_all("<Control-Key-3>", lambda e: self.set_view("artists"))
         self.bind_all("<Control-Key-4>", lambda e: self.set_view("albums"))
+        self.bind_all("<Control-Key-5>", lambda e: self.set_view("visualizer"))
         self.bind_all("<Control-Right>", lambda e: self.player.next())
         self.bind_all("<Control-Left>", lambda e: self.player.previous())
         self.bind_all("<Control-e>", self._ctrl_e)
@@ -432,6 +436,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.pl_page.restyle()
         self.artists_page.restyle()
         self.albums_page.restyle()
+        self.visualizer_page.restyle()
         theme.title_bar(self, self.p)
         for w in self.winfo_children():  # open windows such as the song details (not the drag ghost: it has no bar)
             if isinstance(w, tk.Toplevel) and not w.overrideredirect():

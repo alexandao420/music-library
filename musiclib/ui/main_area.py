@@ -21,16 +21,20 @@ class MainArea:
             "playlists": self.pl_page,
             "artists": self.artists_page,
             "albums": self.albums_page,
+            "visualizer": self.visualizer_page,
         }
         for w in (
             self._songs_bar, self._songs_view,
             self.pl_page.bar, self.pl_page.frame,
             self.artists_page.bar, self.artists_page.frame,
             self.albums_page.bar, self.albums_page.frame,
+            self.visualizer_page.bar, self.visualizer_page.frame,
         ):
             w.pack_forget()
 
         cur = self.view.get()
+        if cur != "visualizer":
+            self.visualizer_page.canvas.stop()
         if cur in pages:
             page = pages[cur]
             page.bar.pack(side="left", fill="x", expand=True)

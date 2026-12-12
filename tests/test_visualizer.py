@@ -15,8 +15,14 @@ except ImportError:
     sys.modules["tkinter"] = tk
 if not hasattr(tk, "Canvas"):
     tk.Canvas = object
+if "tkinter.ttk" not in sys.modules:
+    import importlib
+    try:
+        importlib.import_module("tkinter.ttk")
+    except ImportError:
+        sys.modules["tkinter.ttk"] = types.ModuleType("tkinter.ttk")
 
-from musiclib import visualizer
+from musiclib import visualizer, visualizer_page
 
 
 class TestVisualizer(unittest.TestCase):
@@ -66,6 +72,37 @@ class TestVisualizer(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"mutagen": fake_mutagen}):
             info = visualizer.read_audio_info("song.mp3")
         self.assertEqual(info, "320 kbps · 44.1 kHz · stereo")
+
+    def test_visualizer_page_presets_and_fast_sin(self):
+        self.assertEqual(
+            visualizer_page.PRESETS,
+            ("Plasma Spiral", "Kaleidoscope", "Starfield Tunnel", "Mirror Spectrum"),
+        )
+        for angle in (0.0, math.pi / 4, math.pi / 2, math.pi, -math.pi / 3, 7.5):
+            self.assertAlmostEqual(
+                visualizer_page._fast_sin(angle), math.sin(angle), delta=0.03
+            )
+
+    def test_visualizer_page_step_cycles_presets_and_persists(self):
+        calls = []
+        fake_var = mock.MagicMock()
+        state = {"val": "Plasma Spiral"}
+        fake_var.get.side_effect = lambda: state["val"]
+        fake_var.set.side_effect = lambda v: state.__setitem__("val", v)
+
+        page = object.__new__(visualizer_page.VisualizerPage)
+        page.preset_var = fake_var
+        page.app = types.SimpleNamespace(
+            lib=types.SimpleNamespace(set_setting=lambda k, v: calls.append((k, v)))
+        )
+
+        page._step(1)
+        self.assertEqual(state["val"], "Kaleidoscope")
+        self.assertEqual(calls[-1], ("visualizer_preset", "Kaleidoscope"))
+
+        page._step(-2)
+        self.assertEqual(state["val"], "Mirror Spectrum")
+        self.assertEqual(calls[-1], ("visualizer_preset", "Mirror Spectrum"))
 
 
 if __name__ == "__main__":
