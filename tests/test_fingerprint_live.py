@@ -79,14 +79,14 @@ class TestFingerprintLive(unittest.TestCase):
             song.write_bytes(b"mp3")
 
             streamed = []
-            rows = [{"id": 1, "artist": "01", "title": "01 - Time (Official Audio)", "local_path": str(song)}]
+            rows = [{"id": i, "artist": "01", "title": "01 - Time (Official Audio)", "local_path": str(song)} for i in range(1, 13)]
             props = tag_fixer.plan_fixes(
                 rows,
                 use_acoustid=False,
                 use_online=False,
                 on_proposal=streamed.append,
             )
-            self.assertEqual(len(props), 1)
+            self.assertEqual(len(props), 12)
             self.assertEqual(streamed, props)
 
 
