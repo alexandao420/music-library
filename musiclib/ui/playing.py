@@ -6,7 +6,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from .. import pick
+from .. import pick, visualizer
 from .. import player as audio
 from .common import SESSION_EVERY, COVER, _fmt, _mmss
 
@@ -41,6 +41,20 @@ class Playing:
         self.seek.bind("<ButtonPress-1>", lambda e: setattr(self, "_dragging", True))
         self.seek.bind("<ButtonRelease-1>", self._seek_release)
         ttk.Label(seekrow, textvariable=self.dur_text, style="CardDim.TLabel", width=5).pack(side="left")
+
+        viz_box = ttk.Frame(bar, style="Card.TFrame")
+        viz_box.pack(side="left", padx=(10, 4))
+        self.visualizer = visualizer.WinampVisualizer(
+            viz_box,
+            get_state=lambda: (self.player.current is not None and not self.player.paused, self.player.position()),
+            on_mode_change=self._on_viz_mode,
+        )
+        self.visualizer.set_palette(p)
+        self.visualizer.pack(side="top")
+        self.audio_info_var = tk.StringVar(value="")
+        ttk.Label(viz_box, textvariable=self.audio_info_var, style="CardDim.TLabel", anchor="center").pack(
+            side="top", fill="x", pady=(2, 0)
+        )
 
         ctl = ttk.Frame(bar, style="Card.TFrame")
         ctl.pack(side="left", padx=14)
@@ -121,6 +135,10 @@ class Playing:
             self.dur_text.set("0:00")
             self._set_cover(None)
             self._mark_playing(None)
+            if hasattr(self, "visualizer"):
+                self.visualizer.load(None)
+            if hasattr(self, "audio_info_var"):
+                self.audio_info_var.set("")
             self.presence.clear()
             self._update_preview()
             self._refresh_queue()
@@ -134,6 +152,10 @@ class Playing:
         if state in ("playing", "cued"):
             self._set_cover(row["local_path"])
             self._mark_playing(row)
+            if hasattr(self, "visualizer"):
+                self.visualizer.load(row["local_path"])
+            if hasattr(self, "audio_info_var"):
+                self.audio_info_var.set(visualizer.read_audio_info(row["local_path"]))
         if state != "cued":  # a song put back from last time is not being listened to yet
             self.presence.update(row, state, self.player.position(), self.player.duration)
         self._update_preview()
@@ -308,13 +330,20 @@ class Playing:
         except Exception as exc:
             messagebox.showerror("Open", str(exc))
 
+    def _on_viz_mode(self, mode):
+        self.lib.set_setting("visualizer_mode", mode)
+        self.status.set(f"Visualizer: {visualizer.MODE_LABELS.get(mode, mode)}")
+
     def _init_playback_prefs(self):
         norm_on = self.lib.get_setting("normalize_volume", "0") == "1"
         smart_on = self.lib.get_setting("smart_shuffle", "0") == "1"
+        viz_mode = self.lib.get_setting("visualizer_mode", "winamp") or "winamp"
         self.normalize_var = tk.BooleanVar(value=norm_on)
         self.smart_shuffle_var = tk.BooleanVar(value=smart_on)
         self.player.set_normalize(norm_on)
         self.player.set_smart_shuffle(smart_on)
+        if hasattr(self, "visualizer"):
+            self.visualizer.set_mode(viz_mode)
 
     def _toggle_normalize(self):
         on = self.normalize_var.get()

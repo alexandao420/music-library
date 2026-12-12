@@ -446,6 +446,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
             if lb is not None:
                 theme.style_listbox(lb, self.p)
         self._actions_canvas.configure(bg=self.p["bg"])
+        if hasattr(self, "visualizer"):
+            self.visualizer.set_palette(self.p)
 
     def _set_font_size(self, size):
         self.font_size = int(size)
