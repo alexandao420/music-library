@@ -6,6 +6,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .. import backup
@@ -172,10 +173,188 @@ class LibraryTools:
 
         if not fingerprint.fpcalc_path():
             return self._need_fpcalc()
-        self.run_bg("Comparing audio fingerprints", lambda lib, log: fingerprint.find_audio_duplicates(lib),
-                    on_done=lambda groups: self._dedupe_dialog(groups, "by audio", show_path=True)
-                    if groups else messagebox.showinfo("Duplicates", "No audio duplicates among fingerprinted files.\n"
-                                                       "(Run Library > Fingerprint local files first.)"))
+        self._dedupe_audio_live(fingerprint)
+
+    def _dedupe_audio_live(self, fingerprint):
+        from ..db import Library
+        from .common import _eta
+
+        win = self._toplevel("Comparing audio fingerprints (live)", "980x560")
+        cancel = threading.Event()
+        pause = threading.Event()
+
+        top = ttk.Frame(win, padding=(10, 8))
+        top.pack(fill="x")
+        status_var = tk.StringVar(value="Preparing fingerprint comparison...")
+        ttk.Label(top, textvariable=status_var, style="Dim.TLabel").pack(side="left", fill="x", expand=True)
+        resume_btn = ttk.Button(top, text="Resume", style="Accent.TButton", command=lambda: _resume(), state="disabled")
+        resume_btn.pack(side="right", padx=(6, 0))
+        stop_btn = ttk.Button(top, text="Stop", style="Side.TButton", command=lambda: _stop())
+        stop_btn.pack(side="right", padx=(8, 0))
+        pbar = ttk.Progressbar(win, mode="determinate", length=200)
+        pbar.pack(fill="x", padx=10, pady=(0, 6))
+
+        lb = self._listbox(win, selectmode="extended")
+        lb.pack(fill="both", expand=True, padx=10)
+
+        bot = ttk.Frame(win, padding=(10, 8))
+        bot.pack(fill="x")
+        ttk.Label(
+            bot,
+            text="Partial results appear as they are found. You can select and merge groups before the scan finishes.",
+            style="Dim.TLabel",
+        ).pack(anchor="w", pady=(0, 6))
+
+        entries = []  # list of [root_id, group_rows]
+        merged_track_ids = set()
+        state = {"done": 0, "total": 0, "t0": time.monotonic(), "paused_at": None, "finished": False}
+
+        def _fmt_group(g):
+            return " | ".join(_fmt(r) + f" [{r['local_path']}]" for r in g)
+
+        def _update_status():
+            if not win.winfo_exists():
+                return
+            d, tot = state["done"], state["total"]
+            n_grp = len(entries)
+            if state["finished"]:
+                prefix = "Stopped" if cancel.is_set() else "Done"
+                status_var.set(f"{prefix}: compared {d}/{tot} tracks · {n_grp} duplicate group(s)")
+            elif pause.is_set():
+                status_var.set(f"Paused: compared {d}/{tot} tracks · {n_grp} duplicate group(s) found")
+            else:
+                eta = ""
+                elapsed = time.monotonic() - state["t0"]
+                if d >= 50 and elapsed > 2.0 and d < tot:
+                    eta = f" · ~{_eta(elapsed / d * (tot - d))} left"
+                status_var.set(f"Comparing {d}/{tot} tracks{eta} · {n_grp} duplicate group(s) found")
+
+        def _on_count(done, total):
+            if not win.winfo_exists():
+                return
+            state["done"] = done
+            state["total"] = total
+            if total > 0:
+                pbar.configure(maximum=total, value=done)
+            _update_status()
+
+        def _on_group(root_id, group_rows, replaced_root):
+            if not win.winfo_exists():
+                return
+            live_rows = [r for r in group_rows if r["id"] not in merged_track_ids]
+            if len(live_rows) < 2:
+                return
+            # Remove replaced_root if it was previously merged into root_id
+            for idx in range(len(entries) - 1, -1, -1):
+                if entries[idx][0] == replaced_root:
+                    entries.pop(idx)
+                    lb.delete(idx)
+            # Update existing root_id row or append new one
+            for idx, (rid, _old) in enumerate(entries):
+                if rid == root_id:
+                    was_sel = idx in lb.curselection()
+                    entries[idx][1] = live_rows
+                    lb.delete(idx)
+                    lb.insert(idx, _fmt_group(live_rows))
+                    if was_sel:
+                        lb.selection_set(idx)
+                    _update_status()
+                    return
+            entries.append([root_id, live_rows])
+            lb.insert("end", _fmt_group(live_rows))
+            _update_status()
+
+        def _on_finish(err=None):
+            if not win.winfo_exists():
+                return
+            state["finished"] = True
+            stop_btn.configure(state="disabled")
+            resume_btn.configure(state="disabled")
+            _update_status()
+            if err:
+                messagebox.showerror("Comparing audio fingerprints", str(err), parent=win)
+            elif not entries and not cancel.is_set():
+                messagebox.showinfo(
+                    "Duplicates",
+                    "No audio duplicates among fingerprinted files.\n"
+                    "(Run Library > Fingerprint local files first.)",
+                    parent=win,
+                )
+
+        def _stop():
+            if state["finished"]:
+                return
+            pause.set()
+            state["paused_at"] = time.monotonic()
+            stop_btn.configure(state="disabled")
+            resume_btn.configure(state="normal")
+            _update_status()
+
+        def _resume():
+            if state["finished"]:
+                return
+            if state["paused_at"] is not None:
+                state["t0"] += time.monotonic() - state["paused_at"]
+                state["paused_at"] = None
+            pause.clear()
+            resume_btn.configure(state="disabled")
+            stop_btn.configure(state="normal")
+            _update_status()
+
+        def _select_all(flag):
+            if flag:
+                lb.selection_set(0, "end")
+            else:
+                lb.selection_clear(0, "end")
+
+        def _apply_selected():
+            sel = sorted(lb.curselection())
+            if not sel:
+                return messagebox.showinfo("Merge", "Select one or more groups to merge.", parent=win)
+            chosen = [entries[i][1] for i in sel]
+            backup.backup_database(self.db_path, reason="pre-merge")
+            n = dd.merge_duplicates(self.lib, chosen)
+            for grp in chosen:
+                for r in grp:
+                    merged_track_ids.add(r["id"])
+            for i in reversed(sel):
+                entries.pop(i)
+                lb.delete(i)
+            self.refresh_playlists()
+            self.refresh()
+            self.status.set(f"Merged {n} duplicate track(s).")
+            _update_status()
+
+        btn_row = ttk.Frame(bot)
+        btn_row.pack(fill="x")
+        ttk.Button(btn_row, text="Select all", style="Side.TButton", command=lambda: _select_all(True)).pack(side="left")
+        ttk.Button(btn_row, text="Select none", style="Side.TButton", command=lambda: _select_all(False)).pack(side="left", padx=(6, 0))
+        ttk.Button(btn_row, text="Merge selected", style="Accent.TButton", command=_apply_selected).pack(side="right")
+
+        def _on_close():
+            cancel.set()
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+        def worker():
+            lib = Library(self.db_path)
+            try:
+                fingerprint.find_audio_duplicates(
+                    lib,
+                    on_count=lambda d, t: win.after(0, _on_count, d, t) if win.winfo_exists() else None,
+                    on_group=lambda r, g, rep: win.after(0, _on_group, r, g, rep) if win.winfo_exists() else None,
+                    cancel=cancel,
+                    pause=pause,
+                )
+            except Exception as exc:
+                win.after(0, _on_finish, exc)
+                return
+            finally:
+                lib.close()
+            win.after(0, _on_finish, None)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _need_fpcalc(self):
         messagebox.showinfo("Chromaprint needed",

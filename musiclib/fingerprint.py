@@ -4,12 +4,14 @@ Needs the `fpcalc` binary from https://acoustid.org/chromaprint on PATH (or MUSI
 Everything else here is pure Python and works on stored fingerprints.
 """
 import base64
+from collections import defaultdict
+from functools import lru_cache
 import os
+from pathlib import Path
 import shutil
 import struct
 import subprocess
-from collections import defaultdict
-from pathlib import Path
+import time
 
 SECONDS = 120  # fingerprint the first two minutes: plenty to identify a recording, and fast
 # fpcalc is a console program: started from the app (pythonw, no console of its own) Windows would open a
@@ -28,6 +30,16 @@ def encode(ints):
 def decode(text):
     raw = base64.b64decode(text)
     return list(struct.unpack(f"<{len(raw) // 4}I", raw))
+
+
+def _decode_bigint(text):
+    raw = base64.b64decode(text)
+    return int.from_bytes(raw, "little"), len(raw) // 4
+
+
+@lru_cache(maxsize=256)
+def _bitmask(words):
+    return (1 << (32 * words)) - 1
 
 
 def compute(path, exe=None):
@@ -54,15 +66,35 @@ def compute(path, exe=None):
 def similarity(a, b, max_offset=8, min_overlap=60):
     """Fraction of equal bits (0..1) at the best small time shift. ~0.5 = unrelated audio,
     >0.8 = the same recording (even re-encoded)."""
+    ia = int.from_bytes(struct.pack(f"<{len(a)}I", *a), "little") if a else 0
+    ib = int.from_bytes(struct.pack(f"<{len(b)}I", *b), "little") if b else 0
+    return _similarity_bigint(ia, len(a), ib, len(b), max_offset=max_offset, min_overlap=min_overlap)
+
+
+def _similarity_bigint(ia, la, ib, lb, max_offset=8, min_overlap=60, stop_at=None):
     best = 0.0
     for off in range(-max_offset, max_offset + 1):
-        x = a[off:] if off >= 0 else a
-        y = b if off >= 0 else b[-off:]
-        n = min(len(x), len(y))
-        if n < min_overlap:
-            continue
-        diff = sum((x[i] ^ y[i]).bit_count() for i in range(n))
-        best = max(best, 1.0 - diff / (32.0 * n))
+        if off >= 0:
+            ov = min(la - off, lb)
+            if ov < min_overlap:
+                continue
+            mask = _bitmask(ov)
+            xa = (ia >> (32 * off)) & mask
+            yb = ib & mask
+        else:
+            s = -off
+            ov = min(la, lb - s)
+            if ov < min_overlap:
+                continue
+            mask = _bitmask(ov)
+            xa = ia & mask
+            yb = (ib >> (32 * s)) & mask
+        diff = (xa ^ yb).bit_count()
+        val = 1.0 - diff / (32.0 * ov)
+        if val > best:
+            best = val
+            if stop_at is not None and best >= stop_at:
+                return best
     return best
 
 
@@ -101,13 +133,25 @@ def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=No
     return done, failed
 
 
-def find_audio_duplicates(lib, min_similarity=0.80, window=3.0):
+def find_audio_duplicates(
+    lib,
+    min_similarity=0.80,
+    window=3.0,
+    on_count=None,
+    on_group=None,
+    cancel=None,
+    pause=None,
+):
     """Groups of different library tracks whose files are the same recording.
     Only tracks with stored fingerprints are considered; lengths must be within `window` seconds."""
     rows = lib.conn.execute(
         "SELECT * FROM tracks WHERE fingerprint IS NOT NULL AND duration IS NOT NULL ORDER BY duration"
     ).fetchall()
-    fps = {r["id"]: decode(r["fingerprint"]) for r in rows}
+    total = len(rows)
+    if on_count:
+        on_count(0, total)
+
+    fps = {r["id"]: _decode_bigint(r["fingerprint"]) for r in rows}
     parent = {}
 
     def find(x):
@@ -116,16 +160,51 @@ def find_audio_duplicates(lib, min_similarity=0.80, window=3.0):
             x = parent[x]
         return x
 
-    for i, r in enumerate(rows):
-        for j in range(i + 1, len(rows)):
-            if rows[j]["duration"] - r["duration"] > window:
-                break
-            if find(r["id"]) == find(rows[j]["id"]):
-                continue
-            if similarity(fps[r["id"]], fps[rows[j]["id"]]) >= min_similarity:
-                parent[find(r["id"])] = find(rows[j]["id"])
-    groups = defaultdict(list)
     by_id = {r["id"]: r for r in rows}
+    members = {r["id"]: [r["id"]] for r in rows}
+    last_yield = time.monotonic()
+    last_report = last_yield
+
+    for i, r in enumerate(rows):
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
+        if cancel is not None and cancel.is_set():
+            break
+        rid = r["id"]
+        rdur = r["duration"]
+        ia, la = fps[rid]
+
+        for j in range(i + 1, total):
+            if cancel is not None and cancel.is_set():
+                break
+            rj = rows[j]
+            if rj["duration"] - rdur > window:
+                break
+            rjid = rj["id"]
+            ra = find(rid)
+            rb = find(rjid)
+            if ra == rb:
+                continue
+            ib, lb = fps[rjid]
+            if _similarity_bigint(ia, la, ib, lb, stop_at=min_similarity) >= min_similarity:
+                parent[ra] = rb
+                members[rb].extend(members.pop(ra))
+                if on_group:
+                    grp = sorted((by_id[tid] for tid in members[rb]), key=lambda x: x["id"])
+                    on_group(rb, grp, ra)
+
+        now = time.monotonic()
+        if on_count and (now - last_report >= 0.08 or i + 1 == total):
+            on_count(i + 1, total)
+            last_report = now
+        if now - last_yield >= 0.02:
+            # Yield the GIL briefly so the Tkinter UI stays responsive during large scans
+            time.sleep(0.002)
+            last_yield = time.monotonic()
+
+    groups = defaultdict(list)
     for tid in list(parent):
         groups[find(tid)].append(by_id[tid])
     return [sorted(g, key=lambda r: r["id"]) for g in groups.values() if len(g) > 1]
