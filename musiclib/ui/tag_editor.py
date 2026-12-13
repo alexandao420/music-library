@@ -1,4 +1,3 @@
-
 """Modal dialog for editing ID3 tags and embedded cover art (single track or batch)."""
 import io
 import tkinter as tk
@@ -33,20 +32,43 @@ def open_tag_editor(app, rows):
 
     win = app._toplevel(
         f"Edit Tags & Cover ({len(rows)} tracks)" if batch else f"Edit Tags — {initial['title']}",
-        "560x470",
+        "620x580" if batch else "600x540",
     )
-    win.resizable(False, False)
+    win.resizable(True, True)
+    win.minsize(520, 440)
 
-    main = ttk.Frame(win, padding=14)
-    main.pack(fill="both", expand=True)
+    # Pin the action bar at the bottom FIRST so Save/Cancel never get clipped off-screen
+    actions = ttk.Frame(win, padding=(14, 8, 14, 12))
+    actions.pack(side="bottom", fill="x")
+
+    # Scrollable middle container so all fields remain reachable at any window size
+    body_wrap = ttk.Frame(win)
+    body_wrap.pack(side="top", fill="both", expand=True)
+
+    bg = app.p["bg"] if hasattr(app, "p") and "bg" in app.p else "#18181b"
+    canvas = tk.Canvas(body_wrap, bg=bg, highlightthickness=0, borderwidth=0)
+    vsb = ttk.Scrollbar(body_wrap, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=vsb.set)
+    vsb.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+
+    main = ttk.Frame(canvas, padding=14)
+    main_id = canvas.create_window((0, 0), window=main, anchor="nw")
+    main.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(main_id, width=e.width))
 
     if batch:
-        ttk.Label(
+        batch_lbl = ttk.Label(
             main,
             text=f"Batch editing {len(rows)} tracks ({len(local_rows)} local files). "
                  "Tick the fields you want to overwrite across all selected tracks:",
-            wraplength=520,
-        ).pack(anchor="w", pady=(0, 10))
+            wraplength=540,
+        )
+        batch_lbl.pack(anchor="w", pady=(0, 10))
+        main.bind("<Configure>", lambda e: (
+            canvas.configure(scrollregion=canvas.bbox("all")),
+            batch_lbl.configure(wraplength=max(260, e.width - 28)),
+        ))
 
     form = ttk.Frame(main)
     form.pack(fill="x")
@@ -127,9 +149,6 @@ def open_tag_editor(app, rows):
     if not local_rows:
         ttk.Label(btns_cover, text="(Only tracks with local files receive cover art)", foreground="gray").pack(anchor="w")
 
-    actions = ttk.Frame(main)
-    actions.pack(fill="x", pady=(8, 0))
-
     def save():
         updates = {}
         for key, _, _ in fields_spec:
@@ -171,3 +190,4 @@ def open_tag_editor(app, rows):
 
     ttk.Button(actions, text="Cancel", command=win.destroy).pack(side="right", padx=(6, 0))
     ttk.Button(actions, text="Save Changes", command=save, style="Accent.TButton").pack(side="right")
+    win.bind("<Escape>", lambda _e: win.destroy())
