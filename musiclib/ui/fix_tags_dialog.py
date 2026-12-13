@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .. import fingerprint, tag_fixer, theme, tool_history
+from .tree_sort import enable_tree_sorting
 from ..db import Library
 
 
@@ -108,6 +109,7 @@ class FixTagsDialog:
         for cid, title, width, anchor in specs:
             self.tree.heading(cid, text=title, anchor=anchor)
             self.tree.column(cid, width=width, anchor=anchor, stretch=(cid in ("cur_meta", "new_meta", "new_file")))
+        enable_tree_sorting(self.tree, [(cid, title) for cid, title, _w, _a in specs])
         ysb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=ysb.set)
         self.tree.pack(side="left", fill="both", expand=True)

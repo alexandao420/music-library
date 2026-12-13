@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .normalize import fold, has_words, search_words
+from .ui.tree_sort import enable_tree_sorting
 from .playlist_page import fmt_length
 
 
@@ -230,6 +231,12 @@ class CatalogPage:
             self.tree.column("albums", width=56, anchor="e", stretch=False)
             self.tree.column("songs", width=56, anchor="e", stretch=False)
             self.tree.column("local", width=56, anchor="e", stretch=False)
+            enable_tree_sorting(
+                self.tree,
+                (("#0", "Artist / Album"), ("albums", "Albums"), ("songs", "Songs"), ("local", "Local")),
+                numeric_cols=("albums", "songs", "local"),
+                sort_children=True,
+            )
         else:
             cols = ("artist", "year", "songs", "length")
             self.tree = ttk.Treeview(left, columns=cols, show="headings", selectmode="browse")
@@ -241,6 +248,11 @@ class CatalogPage:
             self.tree.column("year", width=56, anchor="center", stretch=False)
             self.tree.column("songs", width=56, anchor="e", stretch=False)
             self.tree.column("length", width=68, anchor="e", stretch=False)
+            enable_tree_sorting(
+                self.tree,
+                (("artist", "Album / Artist"), ("year", "Year"), ("songs", "Songs"), ("length", "Length")),
+                numeric_cols=("year", "songs", "length"),
+            )
 
         lsb = ttk.Scrollbar(left, command=self.tree.yview)
         self.tree.configure(yscrollcommand=lsb.set)
@@ -261,6 +273,11 @@ class CatalogPage:
         for c, text, w, anchor in headings:
             self.tracks_tree.heading(c, text=text, anchor=anchor)
             self.tracks_tree.column(c, width=w, anchor=anchor, stretch=c in ("title", "artist", "album"))
+        enable_tree_sorting(
+            self.tracks_tree,
+            [(c, text) for c, text, _w, _a in headings],
+            numeric_cols=("num", "length", "plays"),
+        )
 
         rsb = ttk.Scrollbar(right, command=self.tracks_tree.yview)
         self.tracks_tree.configure(yscrollcommand=rsb.set)

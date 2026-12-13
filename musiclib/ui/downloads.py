@@ -51,6 +51,8 @@ class Downloads:
         for n, (heading, _, width) in enumerate(extra):
             tv.heading(f"extra{n}", text=heading)
             tv.column(f"extra{n}", width=width)
+        dl_headings = [("artist", "Artist"), ("title", "Title")] + [(f"extra{n}", h) for n, (h, _, _) in enumerate(extra)]
+        enable_tree_sorting(tv, dl_headings)
         sb = ttk.Scrollbar(body, orient="vertical", command=tv.yview)
         tv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")

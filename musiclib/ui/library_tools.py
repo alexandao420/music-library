@@ -13,6 +13,7 @@ from .. import backup
 from .. import dedupe as dd
 from .. import files, importers, stats, tag_lookup, tags, tool_history
 from .common import FILE_CHECK_EVERY, _fmt, _import_summary
+from .tree_sort import enable_tree_sorting
 
 
 class LibraryTools:
@@ -577,15 +578,17 @@ class LibraryTools:
         mid.pack(fill="both", expand=True)
         cols = ("sel", "track", "reason", "size", "path")
         tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
-        for cid, title, width, anchor in (
+        inv_specs = (
             ("sel", "Del", 44, "center"),
             ("track", "Artist - Title", 240, "w"),
             ("reason", "Reason", 230, "w"),
             ("size", "Size", 80, "e"),
             ("path", "File Path", 380, "w"),
-        ):
+        )
+        for cid, title, width, anchor in inv_specs:
             tree.heading(cid, text=title, anchor=anchor)
             tree.column(cid, width=width, anchor=anchor, stretch=(cid in ("reason", "path")))
+        enable_tree_sorting(tree, [(cid, title) for cid, title, _w, _a in inv_specs], numeric_cols=("size",))
         ysb = ttk.Scrollbar(mid, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=ysb.set)
         tree.pack(side="left", fill="both", expand=True)
