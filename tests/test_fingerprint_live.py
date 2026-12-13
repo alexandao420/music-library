@@ -168,5 +168,119 @@ class TestFingerprintLive(unittest.TestCase):
                 lib.close()
 
 
+
+    def test_plan_fixes_skips_already_fixed_cover_and_collision_suffix(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            canonical = root / "Pink Floyd - Time.mp3"
+            canonical.write_bytes(b"mp3")
+            suffixed = root / "Pink Floyd - Time (1).mp3"
+            suffixed.write_bytes(b"mp3")
+
+            row = {
+                "id": 1,
+                "artist": "Pink Floyd",
+                "title": "Time",
+                "album": "Dark Side",
+                "year": "1973",
+                "genre": "Rock",
+                "track_number": "4",
+                "local_path": str(suffixed),
+            }
+            fake_meta = {
+                "artist": "Pink Floyd",
+                "title": "Time",
+                "album": "Dark Side",
+                "year": "1973",
+                "genre": "Rock",
+                "track_number": "4",
+                "cover_url": "https://example.com/cover.jpg",
+                "source": "iTunes",
+            }
+            with mock.patch.object(tag_fixer.tag_lookup, "lookup_metadata", return_value=fake_meta),                  mock.patch.object(tag_fixer.tags, "has_cover", return_value=True):
+                props = tag_fixer.plan_fixes([row], use_acoustid=False, use_online=True)
+            self.assertEqual(props, [])
+
+
+
+    def test_plan_fixes_reads_file_tags_when_db_lacks_album_year_genre(self):
+        import sys
+        import types
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            flac = root / "Pink Floyd - Time.flac"
+            flac.write_bytes(b"fLaC")
+
+            # DB row only has artist/title/local_path (no album/year/genre columns)
+            row = {"id": 9, "artist": "Pink Floyd", "title": "Time", "local_path": str(flac)}
+            fake_meta = {
+                "artist": "Pink Floyd",
+                "title": "Time",
+                "album": "Dark Side",
+                "year": "1973",
+                "genre": "Rock",
+                "track_number": "4",
+                "cover_url": "https://example.com/cover.jpg",
+                "source": "iTunes",
+            }
+            fake_file = {
+                "artist": ["Pink Floyd"],
+                "title": ["Time"],
+                "album": ["Dark Side"],
+                "date": ["1973-03-01"],
+                "genre": ["Rock"],
+                "tracknumber": ["4/10"],
+            }
+            fake_mutagen = types.ModuleType("mutagen")
+            fake_mutagen.File = lambda _p, easy=True: types.SimpleNamespace(
+                tags=fake_file,
+                get=lambda k: fake_file.get(k),
+            )
+            with mock.patch.dict(sys.modules, {"mutagen": fake_mutagen}),                  mock.patch.object(tag_fixer.tag_lookup, "lookup_metadata", return_value=fake_meta),                  mock.patch.object(tag_fixer.tags, "has_cover", return_value=False):
+                props = tag_fixer.plan_fixes([row], use_acoustid=False, use_online=True)
+            self.assertEqual(props, [])
+
+
+
+    def test_plan_fixes_collision_suffix_case_insensitive_and_wav_rename(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "music" / "songs"
+            root.mkdir(parents=True)
+            canonical = root / "your latest trick.mp3"
+            canonical.write_bytes(b"mp3")
+            suffixed = root / "Your Latest Trick (1).mp3"
+            suffixed.write_bytes(b"mp3")
+
+            row_mp3 = {"id": 10, "artist": "", "title": "your latest trick", "local_path": str(suffixed)}
+            props = tag_fixer.plan_fixes([row_mp3], use_acoustid=False, use_online=False)
+            self.assertEqual(props, [])
+
+            wav = root / "08 - Deixar você (Ney Matogrosso).wav"
+            wav.write_bytes(b"RIFF")
+            lib = Library(root / "lib.db")
+            try:
+                with lib.tx():
+                    lib.conn.execute(
+                        "INSERT INTO tracks(key,artist,title,local_path) VALUES(?,?,?,?)",
+                        ("k_wav", "", "Deixar você (Ney Matogrosso)", str(wav)),
+                    )
+                row_wav = {"id": 1, "artist": "", "title": "Deixar você (Ney Matogrosso)", "local_path": str(wav)}
+                w_props = tag_fixer.plan_fixes([row_wav], use_acoustid=False, use_online=False)
+                self.assertEqual(len(w_props), 1)
+                self.assertEqual(w_props[0]["new_filename"], "Deixar você (Ney Matogrosso).wav")
+                with mock.patch.object(tag_fixer, "_write_tags_overwrite", return_value=False):
+                    res = tag_fixer.apply_fixes(lib, w_props, write_tags=True, rename_files=True, fetch_cover=False)
+                self.assertEqual(res["failed"], [])
+                self.assertEqual(res["renamed"], 1)
+                self.assertTrue((root / "Deixar você (Ney Matogrosso).wav").is_file())
+            finally:
+                lib.close()
+
 if __name__ == "__main__":
     unittest.main()

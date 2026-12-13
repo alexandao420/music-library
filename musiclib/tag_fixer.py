@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import backup, fingerprint, normalize, organizer, tag_lookup
+from . import backup, fingerprint, normalize, organizer, tag_lookup, tags
 
 ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
 USER_AGENT = "MusicLibrary/1.0 (https://github.com/alexandao420/MusicLibrary)"
@@ -197,6 +197,34 @@ def _suggested_filename(artist: str, title: str, orig_path: str) -> str:
     return Path(orig_path).name
 
 
+def _read_file_tags(path: str | Path) -> dict[str, str]:
+    """Read existing tags from the audio file so DB rows lacking album/year/genre don't re-trigger."""
+    out = {"artist": "", "title": "", "album": "", "year": "", "genre": "", "track_number": ""}
+    try:
+        import mutagen
+        f = mutagen.File(str(path), easy=True)
+    except Exception:
+        return out
+    if f is None or not getattr(f, "tags", None):
+        return out
+
+    def _first(key: str) -> str:
+        val = f.get(key)
+        if not val:
+            return ""
+        return str(val[0] if isinstance(val, (list, tuple)) else val).strip()
+
+    out["artist"] = _first("artist")
+    out["title"] = _first("title")
+    out["album"] = _first("album")
+    dt = _first("date")
+    out["year"] = dt[:4] if len(dt) >= 4 else dt
+    out["genre"] = _first("genre")
+    tn = _first("tracknumber")
+    out["track_number"] = tn.split("/")[0].strip() if tn else ""
+    return out
+
+
 def _row_dict(row) -> dict:
     return dict(row) if not isinstance(row, dict) else row
 
@@ -231,12 +259,13 @@ def plan_fixes(
                 on_progress(idx, total, Path(local_path).name)
             continue
 
-        cur_artist = str(row.get("artist") or "").strip()
-        cur_title = str(row.get("title") or "").strip()
-        cur_album = str(row.get("album") or "").strip()
-        cur_year = str(row.get("year") or "").strip()
-        cur_genre = str(row.get("genre") or "").strip()
-        cur_track_num = str(row.get("track_number") or "").strip()
+        file_tags = _read_file_tags(local_path)
+        cur_artist = str(row.get("artist") or file_tags["artist"] or "").strip()
+        cur_title = str(row.get("title") or file_tags["title"] or "").strip()
+        cur_album = str(row.get("album") or file_tags["album"] or "").strip()
+        cur_year = str(row.get("year") or file_tags["year"] or "").strip()[:4]
+        cur_genre = str(row.get("genre") or file_tags["genre"] or "").strip()
+        cur_track_num = str(row.get("track_number") or file_tags["track_number"] or "").strip()
         cur_name = Path(local_path).name
 
         if on_progress:
@@ -265,18 +294,18 @@ def plan_fixes(
                         meta = swapped
 
         if meta:
-            new_artist = meta.get("artist") or guess_artist or cur_artist
-            new_title = meta.get("title") or guess_title or cur_title
-            new_album = meta.get("album") or cur_album
-            new_year = meta.get("year") or cur_year
-            new_genre = meta.get("genre") or cur_genre
-            new_track_num = meta.get("track_number") or cur_track_num
+            new_artist = str(meta.get("artist") or guess_artist or cur_artist).strip()
+            new_title = str(meta.get("title") or guess_title or cur_title).strip()
+            new_album = str(meta.get("album") or cur_album).strip()
+            new_year = str(meta.get("year") or cur_year).strip()[:4]
+            new_genre = str(meta.get("genre") or cur_genre).strip()
+            new_track_num = str(meta.get("track_number") or cur_track_num).strip()
             cover_url = meta.get("cover_url") or ""
             source = meta.get("source") or "Online"
             score = float(meta.get("score") or 1.0)
         else:
-            new_artist = guess_artist or cur_artist
-            new_title = guess_title or cur_title
+            new_artist = str(guess_artist or cur_artist).strip()
+            new_title = str(guess_title or cur_title).strip()
             new_album = cur_album
             new_year = cur_year
             new_genre = cur_genre
@@ -286,16 +315,34 @@ def plan_fixes(
             score = 0.0
 
         new_name = _suggested_filename(new_artist, new_title, local_path)
+        cur_p = Path(local_path)
+        target_p = cur_p.with_name(new_name)
+        needs_rename = new_name != cur_name
+        if needs_rename and target_p.exists():
+            # Already renamed with collision suffix like "Artist - Title (1).mp3"
+            stem_no_num = re.sub(r"\s*\(\d+\)$", "", cur_p.stem)
+            if stem_no_num.lower() == target_p.stem.lower():
+                needs_rename = False
+                new_name = cur_name
 
-        changed = (
-            new_artist != cur_artist
-            or new_title != cur_title
-            or (new_album and new_album != cur_album)
-            or (new_year and new_year != cur_year)
-            or (new_genre and new_genre != cur_genre)
-            or new_name != cur_name
-            or bool(cover_url)
-        )
+        needs_cover = bool(cover_url) and cur_p.suffix.lower() == ".mp3" and not tags.has_cover(local_path)
+
+        reasons = []
+        if new_artist != cur_artist:
+            reasons.append("Artist")
+        if new_title != cur_title:
+            reasons.append("Title")
+        if new_album and new_album != cur_album:
+            reasons.append("Album")
+        if new_year and new_year != cur_year:
+            reasons.append("Year")
+        if new_genre and new_genre != cur_genre:
+            reasons.append("Genre")
+        if needs_rename:
+            reasons.append("Rename")
+        if needs_cover:
+            reasons.append("Cover")
+        changed = bool(reasons)
         if on_checked and row.get("id") is not None:
             on_checked(row["id"])
         if not changed:
@@ -319,6 +366,7 @@ def plan_fixes(
             "cur_filename": cur_name,
             "new_filename": new_name,
             "source": source,
+            "changes": ", ".join(reasons),
             "score": score,
         }
         proposals.append(prop)
@@ -345,27 +393,52 @@ def _unique_target(target: Path, current: Path) -> Path:
 
 def _write_tags_overwrite(path: str | Path, prop: dict, cover_bytes: bytes | None) -> bool:
     import mutagen
-    from mutagen.id3 import APIC, ID3
+    from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TRCK
 
     p = Path(path)
     f = mutagen.File(str(p), easy=True)
     if f is None:
         return False
     if f.tags is None:
-        f.add_tags()
-    if prop.get("new_artist"):
-        f["artist"] = [prop["new_artist"]]
-    if prop.get("new_title"):
-        f["title"] = [prop["new_title"]]
-    if prop.get("new_album"):
-        f["album"] = [prop["new_album"]]
-    if prop.get("new_year"):
-        f["date"] = [prop["new_year"]]
-    if prop.get("new_genre"):
-        f["genre"] = [prop["new_genre"]]
-    if prop.get("new_track_number"):
-        f["tracknumber"] = [prop["new_track_number"]]
-    f.save()
+        try:
+            f.add_tags()
+        except Exception:
+            return False
+
+    # Containers like WAVE expose raw ID3 rather than EasyID3 keys
+    if isinstance(f.tags, ID3):
+        frames = {
+            "new_artist": TPE1,
+            "new_title": TIT2,
+            "new_album": TALB,
+            "new_year": TDRC,
+            "new_genre": TCON,
+            "new_track_number": TRCK,
+        }
+        for key, frame_cls in frames.items():
+            val = prop.get(key)
+            if val:
+                f.tags.delall(frame_cls.__name__)
+                f.tags.add(frame_cls(encoding=3, text=[str(val)]))
+        f.save()
+        return True
+
+    try:
+        if prop.get("new_artist"):
+            f["artist"] = [prop["new_artist"]]
+        if prop.get("new_title"):
+            f["title"] = [prop["new_title"]]
+        if prop.get("new_album"):
+            f["album"] = [prop["new_album"]]
+        if prop.get("new_year"):
+            f["date"] = [prop["new_year"]]
+        if prop.get("new_genre"):
+            f["genre"] = [prop["new_genre"]]
+        if prop.get("new_track_number"):
+            f["tracknumber"] = [prop["new_track_number"]]
+        f.save()
+    except (KeyError, TypeError, ValueError):
+        return False
 
     if cover_bytes and p.suffix.lower() == ".mp3":
         try:
@@ -424,7 +497,7 @@ def apply_fixes(
 
             if rename_files and prop.get("new_filename") and prop["new_filename"] != cur_path.name:
                 target = _unique_target(cur_path.with_name(prop["new_filename"]), cur_path)
-                if target != cur_path:
+                if target.name != cur_path.name:
                     cur_path.rename(target)
                     new_path = target
                     renamed += 1

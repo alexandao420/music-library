@@ -104,7 +104,7 @@ class FixTagsDialog:
             ("album_year", "Album / Year", 155, "w"),
             ("cur_file", "Current File", 155, "w"),
             ("new_file", "New File", 165, "w"),
-            ("source", "Source", 85, "center"),
+            ("source", "Source", 160, "w"),
         )
         for cid, title, width, anchor in specs:
             self.tree.heading(cid, text=title, anchor=anchor)
@@ -298,7 +298,7 @@ class FixTagsDialog:
             "",
             "end",
             iid=iid,
-            values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], p["source"]),
+            values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], f"{p.get('changes', '')} ({p['source']})"),
         )
         self.apply_btn.configure(state="normal")
 
@@ -401,9 +401,13 @@ class FixTagsDialog:
                     "",
                     "end",
                     iid=iid,
-                    values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], p["source"]),
+                    values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], f"{p.get('changes', '')} ({p['source']})"),
                 )
 
+        # Refresh cached rows in this dialog from DB so re-analyzing sees updated tags & paths
+        row_ids = {int(r["id"]) for r in self.rows}
+        self.rows = [r for r in self.app.lib.tracks(local=True) if int(r["id"]) in row_ids]
+        self._refresh_pending_label()
         self._set_busy(False)
         self.app.refresh()
         self.app.show_detail()
