@@ -74,10 +74,13 @@ class TestVisualizer(unittest.TestCase):
         self.assertEqual(info, "320 kbps · 44.1 kHz · stereo")
 
     def test_visualizer_page_presets_and_fast_sin(self):
-        self.assertEqual(
-            visualizer_page.PRESETS,
-            ("Plasma Spiral", "Kaleidoscope", "Starfield Tunnel", "Mirror Spectrum"),
-        )
+        self.assertEqual(len(visualizer_page.PRESETS), 10)
+        self.assertIn("Aurora Waves", visualizer_page.PRESETS)
+        self.assertIn("Circular Orbit", visualizer_page.PRESETS)
+        self.assertIn("Oscilloscope Lissajous", visualizer_page.PRESETS)
+        self.assertIn("Neon Matrix", visualizer_page.PRESETS)
+        self.assertIn("3D Terrain", visualizer_page.PRESETS)
+        self.assertIn("Fireworks Pulse", visualizer_page.PRESETS)
         for angle in (0.0, math.pi / 4, math.pi / 2, math.pi, -math.pi / 3, 7.5):
             self.assertAlmostEqual(
                 visualizer_page._fast_sin(angle), math.sin(angle), delta=0.03
@@ -97,13 +100,43 @@ class TestVisualizer(unittest.TestCase):
         )
 
         page._step(1)
-        self.assertEqual(state["val"], "Kaleidoscope")
-        self.assertEqual(calls[-1], ("visualizer_preset", "Kaleidoscope"))
+        self.assertEqual(state["val"], visualizer_page.PRESETS[1])
+        self.assertEqual(calls[-1], ("visualizer_preset", visualizer_page.PRESETS[1]))
 
         page._step(-2)
-        self.assertEqual(state["val"], "Mirror Spectrum")
-        self.assertEqual(calls[-1], ("visualizer_preset", "Mirror Spectrum"))
+        self.assertEqual(state["val"], visualizer_page.PRESETS[-1])
+        self.assertEqual(calls[-1], ("visualizer_preset", visualizer_page.PRESETS[-1]))
 
+
+
+    def test_harmonic_fade_and_auto_cycle_transition(self):
+        self.assertEqual(visualizer_page._fade_hex("#ffffff", 1.0), "#ffffff")
+        self.assertEqual(visualizer_page._fade_hex("#ffffff", 0.0), "#05060a")
+        self.assertAlmostEqual(visualizer_page._smoothstep(0.0), 0.0)
+        self.assertAlmostEqual(visualizer_page._smoothstep(0.5), 0.5)
+        self.assertAlmostEqual(visualizer_page._smoothstep(1.0), 1.0)
+
+        state = {"preset": "Plasma Spiral", "auto_calls": 0}
+        c = object.__new__(visualizer_page._VisualizerCanvas)
+        c._get_preset = lambda: state["preset"]
+        c._get_auto_cycle = lambda: (True, 10.0)
+        c._on_auto_next = lambda: state.__setitem__("preset", "Aurora Waves")
+        c._cur_preset = "Plasma Spiral"
+        c._prev_preset = None
+        c._blend = 1.0
+        c._cycle_elapsed = 9.9
+        c._bass = 0.2
+        c._prev_bass = 0.2
+
+        c._update_transition(0.2, playing=True)
+        self.assertEqual(state["preset"], "Aurora Waves")
+        self.assertEqual(c._prev_preset, "Plasma Spiral")
+        self.assertEqual(c._cur_preset, "Aurora Waves")
+        self.assertLess(c._blend, 1.0)
+
+        c._update_transition(2.0, playing=True)
+        self.assertIsNone(c._prev_preset)
+        self.assertEqual(c._blend, 1.0)
 
 if __name__ == "__main__":
     unittest.main()
