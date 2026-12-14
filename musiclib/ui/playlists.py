@@ -71,6 +71,19 @@ class Playlists:
         m.add_command(label="Download song" if len(todo) == 1 else f"Download {len(todo)} songs",
                       state="normal" if todo else "disabled", command=lambda: self.download(rows=todo))
         have = [r for r in rows if r["local_path"]]
+        m.add_separator()
+        m.add_command(label="Edit tags & cover...", accelerator="Ctrl+E", command=self.edit_tags)
+        m.add_command(
+            label="Fix wrong tags & filenames...",
+            state="normal" if have else "disabled",
+            command=lambda: self.fix_tags_and_names(rows=have),
+        )
+        m.add_command(
+            label="Organize files into folders...",
+            state="normal" if have else "disabled",
+            command=lambda: self.organize_files(rows=have),
+        )
+        m.add_separator()
         m.add_command(label="Delete file from computer..." if len(have) < 2 else f"Delete {len(have)} files from computer...",
                       state="normal" if have else "disabled", command=lambda: self.delete_song_files(have))
         m.post(event.x_root, event.y_root)

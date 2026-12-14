@@ -470,6 +470,13 @@ class CatalogPage:
         m.add_separator()
         if hasattr(self.app, "edit_tags"):
             m.add_command(label="Edit tags & cover...", command=lambda: self._edit_tags(rows))
+        if hasattr(self.app, "fix_tags_and_names"):
+            local_rows = [r for r in rows if r["local_path"]]
+            if local_rows:
+                m.add_command(
+                    label="Fix wrong tags & filenames...",
+                    command=lambda lr=local_rows: self.app.fix_tags_and_names(rows=lr),
+                )
         if hasattr(self.app, "organize_files"):
             m.add_command(label="Organize files into folders...", command=lambda: self.app.organize_files(rows=rows))
         m.post(event.x_root, event.y_root)
@@ -487,6 +494,13 @@ class CatalogPage:
         m.add_separator()
         if hasattr(self.app, "edit_tags"):
             m.add_command(label="Edit tags & cover...", command=lambda: self._edit_tags(rows))
+        if hasattr(self.app, "fix_tags_and_names"):
+            local_rows = [r for r in rows if r["local_path"]]
+            if local_rows:
+                m.add_command(
+                    label="Fix wrong tags & filenames...",
+                    command=lambda lr=local_rows: self.app.fix_tags_and_names(rows=lr),
+                )
         if hasattr(self.app, "organize_files"):
             m.add_command(label="Organize files into folders...", command=lambda: self.app.organize_files(rows=rows))
         m.post(event.x_root, event.y_root)
