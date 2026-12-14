@@ -58,13 +58,16 @@ class FixTagsDialog:
             variable=self.use_online,
         ).pack(side="left")
 
-        self.skip_checked_var = tk.BooleanVar(value=True)
-        self.skip_checked_var.trace_add("write", lambda *_: self._refresh_pending_label())
-        ttk.Checkbutton(
+        ttk.Label(r2, text="Scan:", style="Dim.TLabel").pack(side="left", padx=(12, 4))
+        self.scan_scope_var = tk.StringVar(value="Unchecked only")
+        self.scan_scope_var.trace_add("write", lambda *_: self._refresh_pending_label())
+        ttk.Combobox(
             r2,
-            text="Skip already checked",
-            variable=self.skip_checked_var,
-        ).pack(side="left", padx=(14, 6))
+            textvariable=self.scan_scope_var,
+            values=("Unchecked only", "Unverified only", "All tracks"),
+            state="readonly",
+            width=14,
+        ).pack(side="left", padx=(0, 6))
 
         ttk.Label(r2, text="Batch:", style="Dim.TLabel").pack(side="left", padx=(6, 4))
         self.limit_var = tk.StringVar(value="All")
@@ -140,9 +143,17 @@ class FixTagsDialog:
         self.win.destroy()
 
     def _refresh_pending_label(self):
-        seen = tool_history.seen_ids(self.app.lib, "fix_tags")
-        pending = sum(1 for r in self.rows if int(r["id"]) not in seen)
-        self.pending_var.set(f"Pending: {pending}/{len(self.rows)}")
+        smap = tool_history.status_map(self.app.lib, "fix_tags")
+        n_ver = sum(1 for r in self.rows if smap.get(int(r["id"]), "").startswith("verified:"))
+        n_unm = sum(1 for r in self.rows if smap.get(int(r["id"])) == "unmatched")
+        scope = self.scan_scope_var.get()
+        if scope == "Unchecked only":
+            pending = sum(1 for r in self.rows if int(r["id"]) not in smap)
+        elif scope == "Unverified only":
+            pending = sum(1 for r in self.rows if not smap.get(int(r["id"]), "").startswith("verified:"))
+        else:
+            pending = len(self.rows)
+        self.pending_var.set(f"Pending: {pending}/{len(self.rows)} · Verified: {n_ver} · Unmatched: {n_unm}")
 
     def _reset_history(self):
         if self._busy:
@@ -197,15 +208,18 @@ class FixTagsDialog:
             )
 
         rows = list(self.rows)
-        if self.skip_checked_var.get():
+        scope = self.scan_scope_var.get()
+        if scope == "Unchecked only":
             rows = tool_history.filter_unseen(self.app.lib, "fix_tags", rows)
+        elif scope == "Unverified only":
+            rows = tool_history.filter_unverified(self.app.lib, "fix_tags", rows)
         lim_txt = self.limit_var.get().strip()
         if lim_txt.isdigit():
             rows = rows[: int(lim_txt)]
         if not rows:
             messagebox.showinfo(
                 "Identify & fix tags",
-                "All selected tracks were already checked.\nUncheck 'Skip already checked' or click 'Reset history' to scan again.",
+                "No tracks match the current Scan filter.\nSwitch Scan to 'Unverified only' or 'All tracks', or click 'Reset history'.",
                 parent=self.win,
             )
             return
@@ -224,14 +238,35 @@ class FixTagsDialog:
         pause = self._pause
         db_path = self.app.db_path
 
+        all_row_ids = {int(r["id"]) for r in self.rows}
+
         def worker():
-            checked_buf = []
+            status_buf = []
             wlib = Library(db_path)
+            live_smap = tool_history.status_map(wlib, "fix_tags")
+            counts = {
+                "total": len(all_row_ids),
+                "seen": sum(1 for rid in all_row_ids if rid in live_smap),
+                "ver": sum(1 for rid in all_row_ids if live_smap.get(rid, "").startswith("verified:")),
+                "unm": sum(1 for rid in all_row_ids if live_smap.get(rid) == "unmatched"),
+            }
 
             def flush_checked():
-                if checked_buf:
-                    tool_history.mark_many(wlib, "fix_tags", checked_buf)
-                    checked_buf.clear()
+                if status_buf:
+                    tool_history.mark_statuses(wlib, "fix_tags", status_buf)
+                    status_buf.clear()
+
+            def _push_live_counts(total, seen, ver, unm):
+                if not self.win.winfo_exists():
+                    return
+                sc = self.scan_scope_var.get()
+                if sc == "Unchecked only":
+                    pend = total - seen
+                elif sc == "Unverified only":
+                    pend = total - ver
+                else:
+                    pend = total
+                self.pending_var.set(f"Pending: {pend}/{total} · Verified: {ver} · Unmatched: {unm}")
 
             def on_prog(i, n, name):
                 if cancel.is_set():
@@ -248,9 +283,27 @@ class FixTagsDialog:
                     return
                 self.win.after(0, lambda p=prop: self._append_proposal(p))
 
-            def on_checked(tid):
-                checked_buf.append(tid)
-                if len(checked_buf) >= 15:
+            def on_status(tid, st):
+                rid = int(tid)
+                if rid in all_row_ids:
+                    old_st = live_smap.get(rid)
+                    if old_st is None:
+                        counts["seen"] += 1
+                    elif old_st.startswith("verified:"):
+                        counts["ver"] -= 1
+                    elif old_st == "unmatched":
+                        counts["unm"] -= 1
+                    live_smap[rid] = st
+                    if st.startswith("verified:"):
+                        counts["ver"] += 1
+                    elif st == "unmatched":
+                        counts["unm"] += 1
+                    self.win.after(
+                        0,
+                        lambda t=counts["total"], s=counts["seen"], v=counts["ver"], u=counts["unm"]: _push_live_counts(t, s, v, u),
+                    )
+                status_buf.append((tid, st))
+                if len(status_buf) >= 15:
                     flush_checked()
 
             try:
@@ -261,7 +314,7 @@ class FixTagsDialog:
                     use_online=use_on,
                     on_progress=on_prog,
                     on_proposal=on_prop,
-                    on_checked=on_checked,
+                    on_status=on_status,
                     cancel=cancel,
                     pause=pause,
                 )

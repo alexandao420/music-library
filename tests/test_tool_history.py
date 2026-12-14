@@ -104,5 +104,86 @@ class TestToolHistoryAndPause(unittest.TestCase):
             self.assertEqual(checked, [42])
 
 
+
+    def test_tool_history_verification_statuses_and_filter_unverified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Library(Path(tmp) / "lib.db")
+            try:
+                rows = [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}]
+                tool_history.mark_statuses(
+                    lib,
+                    "fix_tags",
+                    [(1, "verified:iTunes"), (2, "unmatched"), (3, "local_only")],
+                )
+                smap = tool_history.status_map(lib, "fix_tags")
+                self.assertEqual(smap[1], "verified:iTunes")
+                self.assertEqual(smap[2], "unmatched")
+                self.assertEqual(smap[3], "local_only")
+                self.assertEqual(tool_history.verified_ids(lib, "fix_tags"), {1})
+                self.assertEqual(
+                    [r["id"] for r in tool_history.filter_unverified(lib, "fix_tags", rows)],
+                    [2, 3, 4],
+                )
+            finally:
+                lib.close()
+
+    def test_plan_fixes_on_status_records_verified_even_without_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            song_ok = root / "Pink Floyd - Time.mp3"
+            song_ok.write_bytes(b"mp3")
+            song_miss = root / "Indie Artist - Demo.mp3"
+            song_miss.write_bytes(b"mp3")
+
+            rows = [
+                {
+                    "id": 1,
+                    "artist": "Pink Floyd",
+                    "title": "Time",
+                    "album": "Dark Side",
+                    "year": "1973",
+                    "genre": "Rock",
+                    "local_path": str(song_ok),
+                },
+                {
+                    "id": 2,
+                    "artist": "Indie Artist",
+                    "title": "Demo",
+                    "local_path": str(song_miss),
+                },
+            ]
+            meta_ok = {
+                "artist": "Pink Floyd",
+                "title": "Time",
+                "album": "Dark Side",
+                "year": "1973",
+                "genre": "Rock",
+                "cover_url": "",
+                "source": "iTunes",
+            }
+            statuses = []
+            with mock.patch.object(
+                tag_fixer.tag_lookup,
+                "lookup_metadata",
+                side_effect=lambda a, t: meta_ok if a == "Pink Floyd" else None,
+            ):
+                props = tag_fixer.plan_fixes(
+                    rows,
+                    use_acoustid=False,
+                    use_online=True,
+                    on_status=lambda tid, st: statuses.append((tid, st)),
+                )
+            self.assertEqual(props, [])
+            self.assertEqual(statuses, [(1, "verified:iTunes"), (2, "unmatched")])
+
+            local_statuses = []
+            tag_fixer.plan_fixes(
+                [rows[1]],
+                use_acoustid=False,
+                use_online=False,
+                on_status=lambda tid, st: local_statuses.append((tid, st)),
+            )
+            self.assertEqual(local_statuses, [(2, "local_only")])
+
 if __name__ == "__main__":
     unittest.main()

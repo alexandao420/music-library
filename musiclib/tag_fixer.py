@@ -238,6 +238,7 @@ def plan_fixes(
     on_progress=None,
     on_proposal=None,
     on_checked=None,
+    on_status=None,
     cancel=None,
     pause=None,
 ) -> list[dict]:
@@ -343,8 +344,17 @@ def plan_fixes(
         if needs_cover:
             reasons.append("Cover")
         changed = bool(reasons)
-        if on_checked and row.get("id") is not None:
-            on_checked(row["id"])
+        if row.get("id") is not None:
+            if on_checked:
+                on_checked(row["id"])
+            if on_status:
+                if meta:
+                    verify_status = f"verified:{meta.get('source') or 'Online'}"
+                elif use_online or (use_acoustid and acoustid_key):
+                    verify_status = "unmatched"
+                else:
+                    verify_status = "local_only"
+                on_status(row["id"], verify_status)
         if not changed:
             continue
 

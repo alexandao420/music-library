@@ -24,6 +24,18 @@ def seen_ids(lib, tool: str) -> set[int]:
     return {int(r[0]) for r in rows}
 
 
+def status_map(lib, tool: str) -> dict[int, str]:
+    """Return {track_id: status} for all tracks recorded under *tool*."""
+    _ensure_table(lib)
+    rows = lib.conn.execute("SELECT track_id, status FROM tool_runs WHERE tool=?", (tool,)).fetchall()
+    return {int(r[0]): str(r[1] or "done") for r in rows}
+
+
+def verified_ids(lib, tool: str) -> set[int]:
+    """Return track IDs whose status starts with 'verified:'."""
+    return {tid for tid, st in status_map(lib, tool).items() if st.startswith("verified:")}
+
+
 def count_seen(lib, tool: str) -> int:
     _ensure_table(lib)
     row = lib.conn.execute("SELECT COUNT(*) FROM tool_runs WHERE tool=?", (tool,)).fetchone()
@@ -37,6 +49,14 @@ def filter_unseen(lib, tool: str, rows: list) -> list:
     return [r for r in rows if int(r["id"]) not in done]
 
 
+def filter_unverified(lib, tool: str, rows: list) -> list:
+    """Return rows whose track_id is not confirmed with a 'verified:*' status."""
+    verified = verified_ids(lib, tool)
+    if not verified:
+        return list(rows)
+    return [r for r in rows if int(r["id"]) not in verified]
+
+
 def mark_many(lib, tool: str, track_ids: list[int], status: str = "done") -> None:
     if not track_ids:
         return
@@ -46,6 +66,19 @@ def mark_many(lib, tool: str, track_ids: list[int], status: str = "done") -> Non
         lib.conn.executemany(
             "INSERT OR REPLACE INTO tool_runs(tool, track_id, status, ts) VALUES(?,?,?,?)",
             [(tool, int(tid), status, now) for tid in track_ids],
+        )
+
+
+def mark_statuses(lib, tool: str, items: list[tuple[int, str]]) -> None:
+    """Batch-record (track_id, status) pairs under *tool*."""
+    if not items:
+        return
+    _ensure_table(lib)
+    now = time.time()
+    with lib.tx():
+        lib.conn.executemany(
+            "INSERT OR REPLACE INTO tool_runs(tool, track_id, status, ts) VALUES(?,?,?,?)",
+            [(tool, int(tid), str(st or "done"), now) for tid, st in items],
         )
 
 
