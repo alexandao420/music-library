@@ -64,9 +64,9 @@ class FixTagsDialog:
         ttk.Combobox(
             r2,
             textvariable=self.scan_scope_var,
-            values=("Unchecked only", "Unverified only", "All tracks"),
+            values=("Unchecked only", "Unverified only", "Unmatched only", "All tracks"),
             state="readonly",
-            width=14,
+            width=15,
         ).pack(side="left", padx=(0, 6))
 
         ttk.Label(r2, text="Batch:", style="Dim.TLabel").pack(side="left", padx=(6, 4))
@@ -153,6 +153,8 @@ class FixTagsDialog:
             pending = sum(1 for r in self.rows if int(r["id"]) not in smap)
         elif scope == "Unverified only":
             pending = sum(1 for r in self.rows if not smap.get(int(r["id"]), "").startswith("verified:"))
+        elif scope == "Unmatched only":
+            pending = n_unm
         else:
             pending = len(self.rows)
         self.pending_var.set(f"Pending: {pending}/{len(self.rows)} · Verified: {n_ver} · Unmatched: {n_unm}")
@@ -216,6 +218,8 @@ class FixTagsDialog:
             rows = tool_history.filter_unseen(self.app.lib, "fix_tags", rows)
         elif scope == "Unverified only":
             rows = tool_history.filter_unverified(self.app.lib, "fix_tags", rows)
+        elif scope == "Unmatched only":
+            rows = tool_history.filter_unmatched(self.app.lib, "fix_tags", rows)
         lim_txt = self.limit_var.get().strip()
         if lim_txt.isdigit():
             rows = rows[: int(lim_txt)]
@@ -267,6 +271,8 @@ class FixTagsDialog:
                     pend = total - seen
                 elif sc == "Unverified only":
                     pend = total - ver
+                elif sc == "Unmatched only":
+                    pend = unm
                 else:
                     pend = total
                 self.pending_var.set(f"Pending: {pend}/{total} · Verified: {ver} · Unmatched: {unm}")
@@ -372,6 +378,8 @@ class FixTagsDialog:
             rows = tool_history.filter_unseen(self.app.lib, "fix_tags", rows)
         elif scope == "Unverified only":
             rows = tool_history.filter_unverified(self.app.lib, "fix_tags", rows)
+        elif scope == "Unmatched only":
+            rows = tool_history.filter_unmatched(self.app.lib, "fix_tags", rows)
         lim_txt = self.limit_var.get().strip()
         if lim_txt.isdigit():
             rows = rows[: int(lim_txt)]
@@ -435,6 +443,8 @@ class FixTagsDialog:
                     pend = total - seen
                 elif sc == "Unverified only":
                     pend = total - ver
+                elif sc == "Unmatched only":
+                    pend = unm
                 else:
                     pend = total
                 self.pending_var.set(f"Pending: {pend}/{total} · Verified: {ver} · Unmatched: {unm}")

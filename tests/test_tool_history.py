@@ -124,6 +124,11 @@ class TestToolHistoryAndPause(unittest.TestCase):
                     [r["id"] for r in tool_history.filter_unverified(lib, "fix_tags", rows)],
                     [2, 3, 4],
                 )
+                self.assertEqual(tool_history.unmatched_ids(lib, "fix_tags"), {2})
+                self.assertEqual(
+                    [r["id"] for r in tool_history.filter_unmatched(lib, "fix_tags", rows)],
+                    [2],
+                )
             finally:
                 lib.close()
 

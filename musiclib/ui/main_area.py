@@ -2,7 +2,7 @@
 the Playlists page (playlist_page.py)."""
 from tkinter import messagebox
 
-from .. import smart
+from .. import smart, tool_history
 from ..normalize import fold, has_words, search_words
 from .common import SEARCH_PAUSE_MS, SMART, WARM_BATCH, WARM_EVERY_MS, YOURS, _mmss
 
@@ -142,8 +142,9 @@ class MainArea:
         return self._search_filter(self._base_rows())
 
     def _base_rows(self):
-        """The songs the Playlist, Owner and All/Local/Missing choices give, before the search narrows them."""
-        local = {"all": None, "local": True, "missing": False}[self.show.get()]
+        """The songs the Playlist, Owner and All/Local/Missing/Unmatched choices give, before the search narrows them."""
+        mode = self.show.get()
+        local = {"all": None, "local": True, "missing": False, "unmatched": True}.get(mode)
         sm = self._smart_name()
         if sm:
             try:
@@ -155,6 +156,9 @@ class MainArea:
                 rows = [r for r in rows if bool(r["local_path"]) == local]
         else:
             rows = self.lib.tracks(playlist=self._playlist_arg(), local=local)
+        if mode == "unmatched":
+            unm = tool_history.unmatched_ids(self.lib, "fix_tags")
+            rows = [r for r in rows if int(r["id"]) in unm]
         if self.owner.get() != "(all)":
             rows = [r for r in rows if any(self._owner_match(o) for _, o in self.membership.get(r["id"], []))]
         return rows

@@ -57,6 +57,19 @@ def filter_unverified(lib, tool: str, rows: list) -> list:
     return [r for r in rows if int(r["id"]) not in verified]
 
 
+def unmatched_ids(lib, tool: str) -> set[int]:
+    """Return track IDs whose recorded status is 'unmatched'."""
+    return {tid for tid, st in status_map(lib, tool).items() if st == "unmatched"}
+
+
+def filter_unmatched(lib, tool: str, rows: list) -> list:
+    """Return rows whose recorded status is 'unmatched'."""
+    unm = unmatched_ids(lib, tool)
+    if not unm:
+        return []
+    return [r for r in rows if int(r["id"]) in unm]
+
+
 def mark_many(lib, tool: str, track_ids: list[int], status: str = "done") -> None:
     if not track_ids:
         return
