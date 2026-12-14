@@ -63,6 +63,12 @@ def guess_from_row_and_path(row: dict) -> tuple[str, str]:
     """Return best cleaned (artist, title) guess from current tags, filename, and parent folders."""
     raw_artist = strip_leading_track_num(clean_text(str(row.get("artist") or "")))
     raw_title = strip_leading_track_num(clean_text(str(row.get("title") or "")))
+    if _is_generic_artist(raw_artist) and raw_title:
+        t_artist, t_title = normalize.split_filename(raw_title)
+        t_artist = clean_text(t_artist)
+        t_title = strip_leading_track_num(clean_text(t_title))
+        if t_artist and not _is_generic_artist(t_artist) and t_title:
+            raw_artist, raw_title = t_artist, t_title
     local_path = row.get("local_path") or ""
 
     if local_path:
@@ -470,9 +476,10 @@ def apply_fixes(
     fetch_cover: bool = True,
     on_progress=None,
     cancel=None,
+    _skip_backup: bool = False,
 ) -> dict:
     """Apply approved tag and filename fixes safely with automatic DB backup."""
-    if proposals and getattr(lib, "path", None) and str(lib.path) != ":memory:":
+    if not _skip_backup and proposals and getattr(lib, "path", None) and str(lib.path) != ":memory:":
         backup.backup_database(lib.path, reason="pre-fix-tags")
 
     cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
@@ -596,3 +603,110 @@ def format_fix_summary(res: dict) -> str:
         for name, err in failed:
             lines.append(f"• {name}: {err}")
     return "\n".join(lines)
+
+
+def is_high_confidence(prop: dict, min_acoustid_score: float = 0.75) -> bool:
+    """Return True when a proposed fix is safe for unattended auto-apply."""
+    src = prop.get("source") or ""
+    if src == "AcoustID":
+        return float(prop.get("score") or 0.0) >= min_acoustid_score
+    if src in ("iTunes", "MusicBrainz", "Filename/Clean"):
+        return True
+    return False
+
+
+def auto_fix_tracks(
+    lib,
+    rows,
+    *,
+    acoustid_key: str = "",
+    use_acoustid: bool = True,
+    use_online: bool = True,
+    write_tags: bool = True,
+    rename_files: bool = True,
+    fetch_cover: bool = True,
+    min_acoustid_score: float = 0.75,
+    on_progress=None,
+    on_fixed=None,
+    on_status=None,
+    cancel=None,
+    pause=None,
+) -> dict:
+    """Analyze and immediately apply high-confidence fixes track-by-track (resumable, unattended)."""
+    items = [_row_dict(r) for r in rows if (_row_dict(r).get("local_path") or "").strip()]
+    total = len(items)
+    if items and getattr(lib, "path", None) and str(lib.path) != ":memory:":
+        backup.backup_database(lib.path, reason="pre-auto-fix")
+
+    analyzed = 0
+    applied = 0
+    renamed = 0
+    tags_written = 0
+    skipped_low_conf = 0
+    failed: list[tuple[str, str]] = []
+    details: list[dict] = []
+
+    for idx, row in enumerate(items, 1):
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
+        if cancel is not None and cancel.is_set():
+            break
+
+        local_path = row["local_path"]
+        if not Path(local_path).is_file():
+            if on_progress:
+                on_progress(idx, total, Path(local_path).name)
+            continue
+
+        analyzed += 1
+        st_holder: list[str] = []
+        props = plan_fixes(
+            [row],
+            acoustid_key=acoustid_key,
+            use_acoustid=use_acoustid,
+            use_online=use_online,
+            on_progress=lambda _i, _n, name, idx=idx: on_progress(idx, total, name) if on_progress else None,
+            on_status=lambda _tid, st: st_holder.append(st),
+            cancel=cancel,
+            pause=pause,
+        )
+        if on_status and row.get("id") is not None and st_holder:
+            on_status(row["id"], st_holder[-1])
+
+        if not props:
+            continue
+
+        prop = props[0]
+        if not is_high_confidence(prop, min_acoustid_score=min_acoustid_score):
+            skipped_low_conf += 1
+            continue
+
+        res = apply_fixes(
+            lib,
+            [prop],
+            write_tags=write_tags,
+            rename_files=rename_files,
+            fetch_cover=fetch_cover,
+            cancel=cancel,
+            _skip_backup=True,
+        )
+        applied += res["applied"]
+        tags_written += res["tags_written"]
+        renamed += res["renamed"]
+        failed.extend(res["failed"])
+        details.extend(res["details"])
+        if on_fixed and res["details"]:
+            on_fixed(prop, res["details"][0])
+
+    return {
+        "analyzed": analyzed,
+        "applied": applied,
+        "renamed": renamed,
+        "tags_written": tags_written,
+        "skipped_low_conf": skipped_low_conf,
+        "failed": failed,
+        "details": details,
+        "cancelled": bool(cancel is not None and cancel.is_set()),
+    }

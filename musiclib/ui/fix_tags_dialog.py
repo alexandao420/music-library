@@ -84,6 +84,8 @@ class FixTagsDialog:
 
         self.analyze_btn = ttk.Button(r2, text="Analyze", style="Accent.TButton", command=self._start_analyze)
         self.analyze_btn.pack(side="right")
+        self.autofix_btn = ttk.Button(r2, text="Auto-fix all", style="Side.TButton", command=self._start_autofix)
+        self.autofix_btn.pack(side="right", padx=(0, 6))
         self.cancel_btn = ttk.Button(r2, text="Cancel", style="Side.TButton", command=self._cancel_work, state="disabled")
         self.cancel_btn.pack(side="right", padx=(0, 6))
         self.pause_btn = ttk.Button(r2, text="Pause", style="Side.TButton", command=self._toggle_pause, state="disabled")
@@ -185,6 +187,7 @@ class FixTagsDialog:
         self._busy = busy
         state_idle = "disabled" if busy else "normal"
         self.analyze_btn.configure(state=state_idle)
+        self.autofix_btn.configure(state=state_idle)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
         self.pause_btn.configure(state="normal" if (busy and not applying) else "disabled", text="Pause")
         if applying or not self.proposals:
@@ -354,6 +357,190 @@ class FixTagsDialog:
             values=("☑", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], f"{p.get('changes', '')} ({p['source']})"),
         )
         self.apply_btn.configure(state="normal")
+
+
+    def _start_autofix(self):
+        if self._busy:
+            return
+        api_key = self.api_key_var.get().strip()
+        if api_key != (self.app.lib.get_setting("acoustid_api_key", "") or ""):
+            self.app.lib.set_setting("acoustid_api_key", api_key)
+
+        rows = list(self.rows)
+        scope = self.scan_scope_var.get()
+        if scope == "Unchecked only":
+            rows = tool_history.filter_unseen(self.app.lib, "fix_tags", rows)
+        elif scope == "Unverified only":
+            rows = tool_history.filter_unverified(self.app.lib, "fix_tags", rows)
+        lim_txt = self.limit_var.get().strip()
+        if lim_txt.isdigit():
+            rows = rows[: int(lim_txt)]
+        if not rows:
+            messagebox.showinfo(
+                "Auto-fix all",
+                "No tracks match the current Scan filter.\nSwitch Scan to 'Unverified only' or 'All tracks', or click 'Reset history'.",
+                parent=self.win,
+            )
+            return
+
+        if not messagebox.askyesno(
+            "Auto-fix all",
+            f"Analyze and automatically apply high-confidence fixes to {len(rows)} track(s)?\n\n"
+            "• Automatic database backup is created first\n"
+            "• Progress is saved as it runs (safe to Pause or Cancel anytime)",
+            parent=self.win,
+        ):
+            return
+
+        self._cancel = threading.Event()
+        self._pause = threading.Event()
+        self._mode = "autofix"
+        self._set_busy(True)
+        self.tree.delete(*self.tree.get_children())
+        self.proposals = []
+        self.selected = {}
+
+        use_aid = self.use_acoustid.get() and bool(api_key)
+        use_on = self.use_online.get()
+        write_tags = self.write_tags_var.get()
+        rename_files = self.rename_var.get()
+        fetch_cover = self.cover_var.get()
+        cancel = self._cancel
+        pause = self._pause
+        db_path = self.app.db_path
+        all_row_ids = {int(r["id"]) for r in self.rows}
+
+        def worker():
+            status_buf = []
+            fixed_count = [0]
+            wlib = Library(db_path)
+            live_smap = tool_history.status_map(wlib, "fix_tags")
+            counts = {
+                "total": len(all_row_ids),
+                "seen": sum(1 for rid in all_row_ids if rid in live_smap),
+                "ver": sum(1 for rid in all_row_ids if live_smap.get(rid, "").startswith("verified:")),
+                "unm": sum(1 for rid in all_row_ids if live_smap.get(rid) == "unmatched"),
+            }
+
+            def flush_checked():
+                if status_buf:
+                    tool_history.mark_statuses(wlib, "fix_tags", status_buf)
+                    status_buf.clear()
+
+            def _push_live_counts(total, seen, ver, unm):
+                if not self.win.winfo_exists():
+                    return
+                sc = self.scan_scope_var.get()
+                if sc == "Unchecked only":
+                    pend = total - seen
+                elif sc == "Unverified only":
+                    pend = total - ver
+                else:
+                    pend = total
+                self.pending_var.set(f"Pending: {pend}/{total} · Verified: {ver} · Unmatched: {unm}")
+
+            def on_prog(i, n, name):
+                if cancel.is_set():
+                    return
+                self.win.after(
+                    0,
+                    lambda i=i, n=n, name=name, fc=fixed_count[0]: self.status_var.set(
+                        f"Auto-fixing {i}/{n} ({fc} fixed): {name}"
+                    ),
+                )
+
+            def on_fixed(prop, _detail):
+                fixed_count[0] += 1
+                self.win.after(0, lambda p=prop: self._append_autofixed(p))
+                if fixed_count[0] % 25 == 0:
+                    self.win.after(0, self.app.refresh)
+
+            def on_status(tid, st):
+                rid = int(tid)
+                if rid in all_row_ids:
+                    old_st = live_smap.get(rid)
+                    if old_st is None:
+                        counts["seen"] += 1
+                    elif old_st.startswith("verified:"):
+                        counts["ver"] -= 1
+                    elif old_st == "unmatched":
+                        counts["unm"] -= 1
+                    live_smap[rid] = st
+                    if st.startswith("verified:"):
+                        counts["ver"] += 1
+                    elif st == "unmatched":
+                        counts["unm"] += 1
+                    self.win.after(
+                        0,
+                        lambda t=counts["total"], s=counts["seen"], v=counts["ver"], u=counts["unm"]: _push_live_counts(t, s, v, u),
+                    )
+                status_buf.append((tid, st))
+                if len(status_buf) >= 15:
+                    flush_checked()
+
+            try:
+                res = tag_fixer.auto_fix_tracks(
+                    wlib,
+                    rows,
+                    acoustid_key=api_key,
+                    use_acoustid=use_aid,
+                    use_online=use_on,
+                    write_tags=write_tags,
+                    rename_files=rename_files,
+                    fetch_cover=fetch_cover,
+                    on_progress=on_prog,
+                    on_fixed=on_fixed,
+                    on_status=on_status,
+                    cancel=cancel,
+                    pause=pause,
+                )
+            except Exception as exc:
+                self.win.after(0, lambda exc=exc: self._worker_error("Auto-fix failed", exc))
+                return
+            finally:
+                try:
+                    flush_checked()
+                finally:
+                    wlib.close()
+            self.win.after(0, lambda: self._finish_autofix(res))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _append_autofixed(self, p: dict):
+        if not self.win.winfo_exists():
+            return
+        idx = len(self.proposals)
+        self.proposals.append(p)
+        iid = str(idx)
+        cur_meta = f"{p['cur_artist'] or '?'} - {p['cur_title'] or '?'}"
+        new_meta = f"{p['new_artist'] or '?'} - {p['new_title'] or '?'}"
+        alb_yr = p["new_album"] + (f" ({p['new_year']})" if p["new_year"] else "")
+        self.tree.insert(
+            "",
+            "end",
+            iid=iid,
+            values=("✔", cur_meta, new_meta, alb_yr, p["cur_filename"], p["new_filename"], f"{p.get('changes', '')} ({p['source']})"),
+        )
+
+    def _finish_autofix(self, res: dict):
+        if not self.win.winfo_exists():
+            return
+        self._mode = "idle"
+        row_ids = {int(r["id"]) for r in self.rows}
+        self.rows = [r for r in self.app.lib.tracks(local=True) if int(r["id"]) in row_ids]
+        self._refresh_pending_label()
+        self._set_busy(False)
+        self.apply_btn.configure(state="disabled")
+        self.app.refresh()
+        self.app.show_detail()
+        prefix = "Cancelled. " if res.get("cancelled") else ""
+        summary_line = (
+            f"{prefix}Auto-fixed {res['applied']}/{res['analyzed']} track(s): "
+            f"{res['tags_written']} tagged, {res['renamed']} renamed."
+        )
+        self.status_var.set(summary_line)
+        self.app.status.set(summary_line)
+        self._show_summary(tag_fixer.format_fix_summary(res))
 
     def _finish_analyze(self, cancelled: bool):
         if not self.win.winfo_exists() or self._mode != "analyze":

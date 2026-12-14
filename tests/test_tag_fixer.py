@@ -190,5 +190,64 @@ class TestTagFixer(unittest.TestCase):
             self.assertIn("Dire Straits - Sultans of Swing", summary)
 
 
+
+    def test_guess_splits_artist_title_inside_title_and_auto_fix_tracks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "music" / "songs"
+            root.mkdir(parents=True)
+            a, t = tag_fixer.guess_from_row_and_path(
+                {"artist": "Unknown", "title": "01 - Cássia Eller - Malandragem (Official Video)", "local_path": str(root / "track.mp3")}
+            )
+            self.assertEqual((a, t), ("Cássia Eller", "Malandragem"))
+
+            self.assertTrue(tag_fixer.is_high_confidence({"source": "iTunes", "score": 1.0}))
+            self.assertTrue(tag_fixer.is_high_confidence({"source": "AcoustID", "score": 0.85}))
+            self.assertFalse(tag_fixer.is_high_confidence({"source": "AcoustID", "score": 0.55}))
+
+            f_good = root / "01 - Track.mp3"
+            f_low = root / "02 - Mystery.mp3"
+            f_good.write_bytes(b"mp3a")
+            f_low.write_bytes(b"mp3b")
+
+            lib = Library(str(root / "lib.db"))
+            try:
+                with lib.tx():
+                    id1 = lib.upsert_track("Unknown", "01 - Track", local_path=str(f_good))
+                    id2 = lib.upsert_track("Unknown", "02 - Mystery", local_path=str(f_low))
+                rows = [
+                    {"id": id1, "artist": "Unknown", "title": "01 - Track", "local_path": str(f_good)},
+                    {"id": id2, "artist": "Unknown", "title": "02 - Mystery", "local_path": str(f_low)},
+                ]
+
+                def fake_aid(path, _key):
+                    if Path(path).name == "01 - Track.mp3":
+                        return {
+                            "artist": "Legião Urbana", "title": "Tempo Perdido",
+                            "album": "Dois", "year": "1986", "genre": "Rock",
+                            "track_number": "1", "cover_url": "", "source": "AcoustID", "score": 0.92,
+                        }
+                    return {
+                        "artist": "Guess", "title": "Low",
+                        "album": "", "year": "", "genre": "",
+                        "track_number": "", "cover_url": "", "source": "AcoustID", "score": 0.55,
+                    }
+
+                statuses = []
+                fixed = []
+                with mock.patch.object(tag_fixer, "lookup_acoustid", side_effect=fake_aid),                      mock.patch.object(tag_lookup, "lookup_metadata", return_value=None),                      mock.patch.object(tag_fixer, "_write_tags_overwrite", return_value=True):
+                    res = tag_fixer.auto_fix_tracks(
+                        lib, rows, acoustid_key="k", use_acoustid=True, use_online=False,
+                        on_fixed=lambda p, d: fixed.append(p["track_id"]),
+                        on_status=lambda tid, st: statuses.append((tid, st)),
+                    )
+                self.assertEqual(res["analyzed"], 2)
+                self.assertEqual(res["applied"], 1)
+                self.assertEqual(res["skipped_low_conf"], 1)
+                self.assertEqual(fixed, [id1])
+                self.assertEqual(statuses, [(id1, "verified:AcoustID"), (id2, "verified:AcoustID")])
+                self.assertTrue((root / "Legião Urbana - Tempo Perdido.mp3").is_file())
+            finally:
+                lib.close()
+
 if __name__ == "__main__":
     unittest.main()
