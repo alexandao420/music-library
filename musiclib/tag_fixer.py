@@ -710,3 +710,69 @@ def auto_fix_tracks(
         "details": details,
         "cancelled": bool(cancel is not None and cancel.is_set()),
     }
+
+
+def sync_db_tags_from_files(
+    lib,
+    rows=None,
+    *,
+    on_count=None,
+    cancel=None,
+    pause=None,
+) -> dict:
+    """Populate empty DB metadata columns (album, year, genre, track_number) from local audio file tags."""
+    cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
+    target_cols = [c for c in ("album", "year", "genre", "track_number") if c in cols]
+    if not target_cols:
+        return {"checked": 0, "updated": 0, "cancelled": False}
+
+    pool = [_row_dict(r) for r in (rows if rows is not None else lib.tracks(local=True))]
+    todo = [
+        r for r in pool
+        if (r.get("local_path") or "").strip()
+        and any(not str(r.get(c) or "").strip() for c in target_cols)
+    ]
+    total = len(todo)
+    checked = 0
+    updated = 0
+    batch_sql: list[tuple[dict, int]] = []
+
+    def _flush():
+        if not batch_sql:
+            return
+        with lib.tx():
+            for upd, tid in batch_sql:
+                set_sql = ", ".join(f"{k}=?" for k in upd)
+                lib.conn.execute(f"UPDATE tracks SET {set_sql} WHERE id=?", (*upd.values(), tid))
+        batch_sql.clear()
+
+    for idx, row in enumerate(todo):
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
+        if cancel is not None and cancel.is_set():
+            break
+        if on_count:
+            on_count(idx, total)
+        lp = row["local_path"]
+        checked += 1
+        if not Path(lp).is_file():
+            continue
+        ft = _read_file_tags(lp)
+        upd = {}
+        for c in target_cols:
+            if not str(row.get(c) or "").strip() and ft.get(c):
+                upd[c] = ft[c]
+        if upd:
+            batch_sql.append((upd, int(row["id"])))
+            updated += 1
+            if len(batch_sql) >= 50:
+                _flush()
+
+    _flush()
+    return {
+        "checked": checked,
+        "updated": updated,
+        "cancelled": bool(cancel is not None and cancel.is_set()),
+    }

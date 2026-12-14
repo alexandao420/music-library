@@ -249,5 +249,33 @@ class TestTagFixer(unittest.TestCase):
             finally:
                 lib.close()
 
+
+    def test_sync_db_tags_from_files_populates_empty_album_year_genre(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f1 = root / "song1.mp3"
+            f1.write_bytes(b"mp3")
+            lib = Library(str(root / "lib.db"))
+            try:
+                with lib.tx():
+                    for col in ("album", "year", "genre", "track_number"):
+                        lib.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                    tid = lib.upsert_track("Artist", "Song", local_path=str(f1))
+                with mock.patch.object(
+                    tag_fixer,
+                    "_read_file_tags",
+                    return_value={
+                        "artist": "Artist", "title": "Song",
+                        "album": "Best Album", "year": "2004", "genre": "MPB", "track_number": "3",
+                    },
+                ):
+                    res = tag_fixer.sync_db_tags_from_files(lib)
+                self.assertEqual(res["checked"], 1)
+                self.assertEqual(res["updated"], 1)
+                row = dict(lib.conn.execute("SELECT album, year, genre, track_number FROM tracks WHERE id=?", (tid,)).fetchone())
+                self.assertEqual(row, {"album": "Best Album", "year": "2004", "genre": "MPB", "track_number": "3"})
+            finally:
+                lib.close()
+
 if __name__ == "__main__":
     unittest.main()

@@ -418,6 +418,26 @@ class LibraryTools:
 
         ttk.Button(win, text="Merge selected", command=apply, style="Accent.TButton").pack(pady=6)
 
+    def sync_tags_from_files(self):
+        from .. import tag_fixer
+
+        def work(lib, job):
+            res = tag_fixer.sync_db_tags_from_files(
+                lib,
+                on_count=job.count,
+                cancel=job.cancel,
+                pause=job.pause,
+            )
+            prefix = "Cancelled. " if res.get("cancelled") else ""
+            return f"{prefix}Synced album/year/genre for {res['updated']} of {res['checked']} track(s) from files."
+
+        self.run_bg(
+            "Syncing tags from files",
+            work,
+            on_done=lambda msg: (self.refresh(), self.show_detail(), self.status.set(msg), messagebox.showinfo("Sync tags from files", msg)),
+            cancellable=True,
+        )
+
     def tag_files(self):
         pl = self._playlist_arg()
         self.run_bg("Checking tags", lambda lib, log: len(tags.tag_library(lib, pl)[0]),
