@@ -61,6 +61,7 @@ class Playing:
         ttk.Button(ctl, text="⏮", style="Tool.TButton", width=3, command=self.player.previous).pack(side="left")
         self.play_btn = ttk.Button(ctl, text="▶", style="Tool.TButton", width=3, command=self.toggle_play)
         self.play_btn.pack(side="left", padx=2)
+        ttk.Button(ctl, text="■", style="Tool.TButton", width=3, command=self.stop_playback).pack(side="left", padx=(0, 2))
         ttk.Button(ctl, text="⏭", style="Tool.TButton", width=3, command=self.player.next).pack(side="left")
 
         extra = ttk.Frame(bar, style="Card.TFrame")
@@ -205,6 +206,12 @@ class Playing:
         if not os.path.exists(row["local_path"] or ""):  # deleted or moved: look for others like it now
             self._files_checked_at = 0.0
             self.after_idle(self._check_files_soon)
+
+    def stop_playback(self):
+        """Stop playback and release the audio file handle so tags/files can be edited."""
+        self.player.stop()
+        self.player._stop_backends(release_media=True)
+        self.status.set("Playback stopped; file released for editing.")
 
     def toggle_play(self):
         if self.player.current is None:
