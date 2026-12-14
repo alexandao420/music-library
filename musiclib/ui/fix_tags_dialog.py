@@ -21,7 +21,9 @@ class FixTagsDialog:
         self._busy = False
         self._mode = "idle"
 
-        self.win = win = app._toplevel("Identify & fix tags and filenames", "1040x620")
+        self.win = win = app._toplevel("Identify & fix tags and filenames", "1180x680")
+        win.minsize(920, 520)
+        win.resizable(True, True)
         win.protocol("WM_DELETE_WINDOW", self._on_close)
 
         top = ttk.Frame(win, padding=(12, 10))
@@ -48,9 +50,9 @@ class FixTagsDialog:
         ttk.Entry(r1, textvariable=self.api_key_var, width=22).pack(side="left")
         ttk.Label(r1, text="(free at acoustid.org/new-application)", style="Dim.TLabel").pack(side="left", padx=(6, 0))
 
-        # Options row 2: online + scope + Analyze button
+        # Options row 2: online + scope + batch
         r2 = ttk.Frame(top)
-        r2.pack(fill="x")
+        r2.pack(fill="x", pady=(0, 6))
         self.use_online = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             r2,
@@ -79,18 +81,21 @@ class FixTagsDialog:
             width=6,
         ).pack(side="left", padx=(0, 8))
 
+        # Action row 3: counters on left, all action buttons clearly visible on right
+        r3 = ttk.Frame(top)
+        r3.pack(fill="x")
         self.pending_var = tk.StringVar()
-        ttk.Label(r2, textvariable=self.pending_var, style="Dim.TLabel").pack(side="left", padx=(4, 8))
+        ttk.Label(r3, textvariable=self.pending_var, style="Dim.TLabel").pack(side="left")
 
-        self.analyze_btn = ttk.Button(r2, text="Analyze", style="Accent.TButton", command=self._start_analyze)
+        self.analyze_btn = ttk.Button(r3, text="Analyze", style="Accent.TButton", command=self._start_analyze)
         self.analyze_btn.pack(side="right")
-        self.autofix_btn = ttk.Button(r2, text="Auto-fix all", style="Side.TButton", command=self._start_autofix)
+        self.autofix_btn = ttk.Button(r3, text="Auto-fix all", style="Side.TButton", command=self._start_autofix)
         self.autofix_btn.pack(side="right", padx=(0, 6))
-        self.cancel_btn = ttk.Button(r2, text="Cancel", style="Side.TButton", command=self._cancel_work, state="disabled")
+        self.cancel_btn = ttk.Button(r3, text="Cancel", style="Side.TButton", command=self._cancel_work, state="disabled")
         self.cancel_btn.pack(side="right", padx=(0, 6))
-        self.pause_btn = ttk.Button(r2, text="Pause", style="Side.TButton", command=self._toggle_pause, state="disabled")
+        self.pause_btn = ttk.Button(r3, text="Pause", style="Side.TButton", command=self._toggle_pause, state="disabled")
         self.pause_btn.pack(side="right", padx=(0, 6))
-        ttk.Button(r2, text="Reset history", style="Side.TButton", command=self._reset_history).pack(side="right", padx=(0, 10))
+        ttk.Button(r3, text="Reset history", style="Side.TButton", command=self._reset_history).pack(side="right", padx=(0, 10))
         self._refresh_pending_label()
 
         # Status & progress
