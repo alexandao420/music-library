@@ -257,9 +257,11 @@ class TestTagFixer(unittest.TestCase):
             f1.write_bytes(b"mp3")
             lib = Library(str(root / "lib.db"))
             try:
+                existing = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
                 with lib.tx():
                     for col in ("album", "year", "genre", "track_number"):
-                        lib.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                        if col not in existing:
+                            lib.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
                     tid = lib.upsert_track("Artist", "Song", local_path=str(f1))
                 with mock.patch.object(
                     tag_fixer,
