@@ -4,6 +4,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import download as dl
 from .. import smart
+from .tree_sort import enable_tree_sorting
 
 
 class Downloads:
