@@ -86,6 +86,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self._init_playback_prefs()
         self._init_tray()
         self._build_menu()
+        menus.fix_combobox_popdowns(self)
         self._bind_keys()
         self.owner.set(self.lib.get_setting("owner") or "(all)")  # the list chosen last time (if it still exists)
         self.playlist.set(self.lib.get_setting("playlist") or "(all)")

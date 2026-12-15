@@ -94,10 +94,88 @@ def _work_area(widget, x, y):
             info.cbSize = ctypes.sizeof(MONITORINFO)
             if user32.GetMonitorInfoW(user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2), ctypes.byref(info)):
                 r = info.rcWork
-                return r.left, r.top, r.right, r.bottom
+                if r.left <= x <= r.right and r.top <= y <= r.bottom:
+                    return r.left, r.top, r.right, r.bottom
         except Exception:
             pass
+    try:
+        vx, vy = widget.winfo_vrootx(), widget.winfo_vrooty()
+        vw, vh = widget.winfo_vrootwidth(), widget.winfo_vrootheight()
+        if vw > 0 and vh > 0 and vx <= x <= vx + vw and vy <= y <= vy + vh:
+            return vx, vy, vx + vw, vy + vh
+    except Exception:
+        pass
     return 0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight()
+
+
+def _win32_user32():
+    """Return a configured user32 WinDLL on Windows, or None elsewhere."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD)]
+
+        u = ctypes.WinDLL("user32")
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u.GetWindowRect.restype = wintypes.BOOL
+        u.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        u.GetAncestor.restype = wintypes.HWND
+        u.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        u.MonitorFromWindow.restype = wintypes.HMONITOR
+        u.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+        u.GetMonitorInfoW.restype = wintypes.BOOL
+        u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        u.SetWindowPos.restype = wintypes.BOOL
+        return u, ctypes, wintypes, MONITORINFO
+    except Exception:
+        return None
+
+
+def _win32_widget_rect(widget):
+    """Exact live Win32 screen (left, top, right, bottom) of a Tk widget, or None."""
+    api = _win32_user32()
+    if api is None:
+        return None
+    u, ctypes, wintypes, _ = api
+    try:
+        hwnd = widget.winfo_id()
+        rect = wintypes.RECT()
+        if u.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    return None
+
+
+def _win32_snap_toplevel(win, x, y, w=None, h=None):
+    """Move/resize a Tk Toplevel via Win32 SetWindowPos so Windows multi-monitor DPI cannot shift it."""
+    api = _win32_user32()
+    if api is None:
+        return False
+    u, ctypes, wintypes, _ = api
+    try:
+        child_hwnd = win.winfo_id() if hasattr(win, "winfo_id") else int(win)
+        hwnd = u.GetAncestor(child_hwnd, 2) or child_hwnd  # 2 = GA_ROOT
+        topmost = wintypes.HWND(-1)
+        flags = 0x0010 | 0x0040  # SWP_NOACTIVATE | SWP_SHOWWINDOW
+        if w is None or h is None:
+            flags |= 0x0001  # SWP_NOSIZE
+            w, h = 0, 0
+        u.SetWindowPos(hwnd, topmost, int(x), int(y), int(w), int(h), flags)
+        # Re-apply once if Windows shifted the window during a cross-DPI monitor transition.
+        cur = wintypes.RECT()
+        if u.GetWindowRect(hwnd, ctypes.byref(cur)):
+            if abs(cur.left - int(x)) > 1 or abs(cur.top - int(y)) > 1:
+                u.SetWindowPos(hwnd, topmost, int(x), int(y), int(w), int(h), flags)
+        return True
+    except Exception:
+        return False
 
 
 class _Level:
@@ -164,18 +242,21 @@ class _Level:
         w = max(self.body.winfo_reqwidth(), min_width)
         h = self.body.winfo_reqheight()
         left, top, right, bottom = _work_area(self.win, x, y)
-        shown_h = min(h, bottom - top - 2)  # taller than the screen: the rest scrolls with the wheel or the keys
+        shown_h = min(h, max(120, bottom - top - 2))  # taller than the screen: the rest scrolls with the wheel or the keys
         self.canvas.configure(width=w, height=shown_h, scrollregion=(0, 0, w, h))
         self.canvas.itemconfigure(self._body_id, width=w)
         full_w, full_h = w + 2, shown_h + 2
-        if x + full_w > right:
-            x = beside[0] - full_w + 2 if beside else right - full_w
-        if y + full_h > bottom:
-            y = bottom - full_h
-        x, y = max(left, x), max(top, y)
+        if left <= x <= right and top <= y <= bottom:
+            if x + full_w > right:
+                x = beside[0] - full_w + 2 if beside else right - full_w
+            if y + full_h > bottom:
+                y = bottom - full_h
+            x, y = max(left, x), max(top, y)
         self.win.geometry(f"+{int(x)}+{int(y)}")
+        self.win.update_idletasks()
         self.win.deiconify()
         self.win.lift()
+        _win32_snap_toplevel(self.win, x, y)
 
     def highlight(self, n):
         p = self.owner.p
@@ -502,10 +583,128 @@ class MenuBar:
             if on_close:
                 on_close()
 
-        self.current = self.menu_of(button).post(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height(),
-                                                 keyboard=keyboard, bar=self, button=button, on_close=closed)
+        rect = _win32_widget_rect(button)
+        bx, by = (rect[0], rect[3]) if rect is not None else (
+            button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        self.current = self.menu_of(button).post(bx, by, keyboard=keyboard, bar=self, button=button, on_close=closed)
         return self.current
 
     def step(self, button, delta):
         i = next(k for k, (b, _) in enumerate(self.entries) if b is button)
         self.open(self.entries[(i + delta) % len(self.entries)][0], keyboard=True)
+
+
+def _reposition_combobox_popdown(cb, pop=None):
+    """Keep ttk.Combobox dropdowns on the same monitor as the widget (multi-monitor / DPI fix)."""
+    try:
+        if not cb.winfo_exists():
+            return
+        if pop is None:
+            pop = cb.tk.call("ttk::combobox::PopdownWindow", cb._w)
+        if not int(cb.tk.call("winfo", "ismapped", pop)):
+            return
+        cb.update_idletasks()
+
+        api = _win32_user32()
+        if api is not None:
+            u, ctypes, wintypes, MONITORINFO = api
+            cb_hwnd = cb.winfo_id()
+            pop_child = int(cb.tk.call("winfo", "id", pop), 0)
+            pop_hwnd = u.GetAncestor(pop_child, 2) or pop_child
+            cb_rect = wintypes.RECT()
+            pop_rect = wintypes.RECT()
+            if u.GetWindowRect(cb_hwnd, ctypes.byref(cb_rect)) and u.GetWindowRect(pop_hwnd, ctypes.byref(pop_rect)):
+                hmon = u.MonitorFromWindow(cb_hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+                info = MONITORINFO()
+                info.cbSize = ctypes.sizeof(info)
+                if hmon and u.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                    mon = info.rcWork
+                    left, top, right, bottom = mon.left, mon.top, mon.right, mon.bottom
+                else:
+                    left, top, right, bottom = _work_area(cb, cb_rect.left, cb_rect.top)
+                cb_w = max(1, cb_rect.right - cb_rect.left)
+                pop_h = pop_rect.bottom - pop_rect.top
+                if pop_h <= 0:
+                    pop_h = max(1, int(cb.tk.call("winfo", "reqheight", pop)))
+                w = min(cb_w, max(cb_w, right - left)) if right > left else cb_w
+                x = cb_rect.left
+                y = cb_rect.bottom
+                h = pop_h
+                avail_below = max(0, bottom - y)
+                avail_above = max(0, cb_rect.top - top)
+                if y + h > bottom:
+                    if avail_above >= h or avail_above > avail_below:
+                        h = min(h, avail_above)
+                        y = cb_rect.top - h
+                    else:
+                        h = min(h, avail_below)
+                if x + w > right:
+                    x = max(left, right - w)
+                x = max(left, x)
+                _win32_snap_toplevel(pop_hwnd, x, y, w, max(1, h))
+                return
+
+        cb_x, cb_y = cb.winfo_rootx(), cb.winfo_rooty()
+        cb_w, cb_h = cb.winfo_width(), cb.winfo_height()
+        x = cb_x
+        y = cb_y + cb_h
+        req_h = int(cb.tk.call("winfo", "reqheight", pop))
+        left, top, right, bottom = _work_area(cb, cb_x, cb_y)
+        w = cb_w
+        h = req_h
+        if left <= x <= right and top <= cb_y <= bottom:
+            avail_below = max(0, bottom - y)
+            avail_above = max(0, cb_y - top)
+            if y + h > bottom:
+                if avail_above >= h or avail_above > avail_below:
+                    h = min(h, avail_above)
+                    y = cb_y - h
+                else:
+                    h = min(h, avail_below)
+            if x + w > right:
+                x = max(left, right - w)
+            x = max(left, x)
+        cb.tk.call("wm", "geometry", pop, f"{int(w)}x{int(h)}+{int(x)}+{int(y)}")
+    except Exception:
+        pass
+
+
+def fix_combobox_popdowns(root):
+    """Hook ttk::combobox::Post (Tk 8.6 & 9.0) so dropdowns always stay on the widget's monitor."""
+    def _on_post(cb_path):
+        try:
+            cb = root.nametowidget(cb_path)
+        except Exception:
+            return
+        _reposition_combobox_popdown(cb)
+        try:
+            cb.after_idle(lambda c=cb: _reposition_combobox_popdown(c))
+        except Exception:
+            pass
+
+    hooked = False
+    try:
+        root.tk.eval("catch {auto_load ::ttk::combobox::Post}")
+        if root.tk.call("info", "procs", "::ttk::combobox::Post"):
+            cmd = root.register(_on_post)
+            root.tk.eval(
+                "if {[info procs ::ttk::combobox::_OrigPost] eq \"\"} {"
+                "    rename ::ttk::combobox::Post ::ttk::combobox::_OrigPost"
+                "}\n"
+                "proc ::ttk::combobox::Post {cb} {"
+                "    ::ttk::combobox::_OrigPost $cb\n"
+                f"    {cmd} $cb\n"
+                "}"
+            )
+            hooked = True
+    except Exception:
+        pass
+
+    if not hooked:
+        def _schedule(event):
+            w = getattr(event, "widget", None)
+            if w is not None:
+                root.after_idle(lambda cb=w: _reposition_combobox_popdown(cb))
+
+        for seq in ("<ButtonPress-1>", "<KeyPress-Down>", "<Alt-KeyPress-Down>", "<KeyPress-F4>"):
+            root.bind_class("TCombobox", seq, _schedule, add="+")
