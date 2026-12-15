@@ -47,3 +47,6 @@ Thumbs.db
 .cover_cache/
 backups/
 *.m3u8
+*.log
+musiclib.log*
+*.tmp

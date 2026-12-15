@@ -597,8 +597,7 @@ class LibraryTools:
         self.status.set(f"Removed {n} song(s) from the library.")
 
     def find_invalid_files(self):
-        from .. import invalid_files
-        from ..db import Library
+        from ..services import library_audit
         from .common import _eta
 
         win = self._toplevel("Find invalid / corrupt files (live)", "1020x580")
@@ -644,14 +643,7 @@ class LibraryTools:
         selected = {}
         state = {"done": 0, "total": 0, "t0": time.monotonic(), "paused_at": None, "finished": False, "seq": 0}
 
-        def _fmt_size(sz):
-            if sz <= 0:
-                return "0 B"
-            if sz < 1024:
-                return f"{sz} B"
-            if sz < 1024 * 1024:
-                return f"{sz / 1024:.1f} KB"
-            return f"{sz / (1024 * 1024):.1f} MB"
+        _fmt_size = library_audit.format_file_size
 
         def _update_status():
             if not win.winfo_exists():
@@ -772,16 +764,14 @@ class LibraryTools:
             ):
                 return
             chosen = [items_by_iid[iid] for iid in chosen_iids]
-            paths = [it["local_path"] for it in chosen]
-            self.player.let_go(set(paths))
-            backup.backup_database(self.db_path, reason="pre-trash-invalid")
-            left = set(files.trash(paths))
-            gone_items = [it for it in chosen if it["local_path"] not in left]
-            if gone_items:
-                if remove_var.get():
-                    files.remove_tracks(self.lib, [it["track_id"] for it in gone_items])
-                else:
-                    files.forget_files(self.lib, {it["track_id"]: it["local_path"] for it in gone_items})
+            res = library_audit.trash_invalid_tracks(
+                self.lib,
+                self.db_path,
+                chosen,
+                remove_from_library=remove_var.get(),
+                release_paths_fn=self.player.let_go,
+            )
+            left, gone_items = res.left_paths, res.gone_items
             for iid in chosen_iids:
                 if items_by_iid[iid]["local_path"] not in left:
                     items_by_iid.pop(iid, None)
@@ -819,37 +809,18 @@ class LibraryTools:
         skip_ids = tool_history.seen_ids(self.lib, "invalid_files") if skip_var.get() else set()
 
         def worker():
-            lib = Library(self.db_path)
-            checked_buf = []
-
-            def flush():
-                if checked_buf:
-                    tool_history.mark_many(lib, "invalid_files", checked_buf)
-                    checked_buf.clear()
-
-            def on_checked(tid):
-                checked_buf.append(tid)
-                if len(checked_buf) >= 50:
-                    flush()
-
             try:
-                invalid_files.scan_invalid_files(
-                    lib,
+                library_audit.run_invalid_scan_with_history(
+                    self.db_path,
                     skip_ids=skip_ids,
                     on_count=lambda d, t: win.after(0, _on_count, d, t) if win.winfo_exists() else None,
                     on_found=lambda it: win.after(0, _on_found, it) if win.winfo_exists() else None,
-                    on_checked=on_checked,
                     cancel=cancel,
                     pause=pause,
                 )
             except Exception as exc:
                 win.after(0, _on_finish, exc)
                 return
-            finally:
-                try:
-                    flush()
-                finally:
-                    lib.close()
             win.after(0, _on_finish, None)
 
         threading.Thread(target=worker, daemon=True).start()

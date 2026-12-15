@@ -6,7 +6,7 @@ from unittest import mock
 from musiclib import hotkeys, player
 
 
-class TestEtapa8(unittest.TestCase):
+class TestReplayGainAndHotkeys(unittest.TestCase):
     def test_replaygain_db_parses_and_clamps(self):
         fake_easy = mock.MagicMock()
         fake_easy.tags = {"replaygain_track_gain": ["-6.02 dB"]}

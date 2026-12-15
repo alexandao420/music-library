@@ -28,7 +28,7 @@ from musiclib import backup, files
 from musiclib.db import Library
 
 
-class TestEtapa6(unittest.TestCase):
+class TestBackupAndScan(unittest.TestCase):
     def test_backup_database_creates_zip_and_prunes_old(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "music.db"

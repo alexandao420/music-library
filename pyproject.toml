@@ -27,14 +27,13 @@ dependencies = [
     "requests",
     "pyperclip",
     "pygame>=2.5",
-    "playwright",   # Spotify shows a plain page only the first ~30 songs of a playlist; the rest is read with Edge
 ]
 
 [project.optional-dependencies]
 art = ["pillow"]                  # cover art in the player bar
 presence = ["pypresence"]         # show the playing track on your Discord profile
 vlc = ["python-vlc"]              # native m4a, aac, wma and alac playback (requires VLC)
-spotify-large = []                # kept for old install commands: playwright is now installed by default
+spotify-large = ["playwright"]    # optional: read Spotify playlists beyond the first ~30 songs via Edge
 dev = ["pytest", "ruff"]
 
 [project.scripts]
@@ -44,7 +43,7 @@ musiclib = "musiclib.cli:main"
 musiclib-gui = "musiclib.gui:main"
 
 [tool.setuptools]
-packages = ["musiclib", "musiclib.ui"]
+packages = ["musiclib", "musiclib.ui", "musiclib.services"]
 
 [tool.setuptools.package-data]
 musiclib = ["assets/*"]
@@ -60,4 +59,19 @@ line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E9", "F"]   # syntax errors and pyflakes (unused imports/variables, undefined names)
+select = ["E", "W", "F", "B", "UP"]
+ignore = [
+    "E401",  # multiple imports on one line (legacy style)
+    "E501",  # line length handled incrementally
+    "E701",  # multiple statements on one line (compact guards)
+    "E702",  # multiple statements on one line (semicolon)
+    "E731",  # lambda assignment (legacy tests/callbacks)
+    "E741",  # single-letter variable names (legacy `l = lib()` in tests)
+    "W292",  # missing trailing newline in legacy files
+    "W293",  # whitespace on blank lines in legacy files
+    "B007",  # unused loop control variable in legacy code
+    "B023",  # loop variable capture in legacy Tkinter callbacks
+    "B904",  # raise from err in legacy blocks
+    "B905",  # zip() without explicit strict=
+    "UP031", # legacy printf-style formatting
+]

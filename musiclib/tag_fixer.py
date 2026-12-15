@@ -13,6 +13,8 @@ import urllib.request
 from pathlib import Path
 
 from . import backup, fingerprint, normalize, organizer, tag_lookup, tags
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
 USER_AGENT = "MusicLibrary/1.0 (https://github.com/alexandao420/MusicLibrary)"
@@ -463,7 +465,7 @@ def _write_tags_overwrite(path: str | Path, prop: dict, cover_bytes: bytes | Non
                 raw.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=cover_bytes))
                 raw.save(v2_version=3)
         except Exception:
-            pass
+            _logger.debug("Suppressed error in tag_fixer", exc_info=True)
     return True
 
 

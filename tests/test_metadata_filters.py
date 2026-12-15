@@ -39,7 +39,7 @@ def _row(**kw):
     return base
 
 
-class TestEtapa7(unittest.TestCase):
+class TestMetadataFilters(unittest.TestCase):
     def setUp(self):
         self.tracks = [
             _row(id=1, artist="Dire Straits", album="Dire Straits", year="1978", genre="Rock", title="Sultans of Swing"),

@@ -4,10 +4,10 @@ cd /d "%~dp0"
 title musiclib - instalacao
 echo.
 echo  ==========================================
-echo    musiclib - instalacao inicial
+echo    musiclib - instalacao inicial (.venv)
 echo  ==========================================
-echo  Isto instala o que o programa precisa. Pode demorar alguns minutos
-echo  e precisa de internet. Rode uma vez so.
+echo  Isto cria um ambiente Python isolado (.venv) e instala o que o
+echo  programa precisa. Pode demorar alguns minutos e precisa de internet.
 echo.
 
 rem --- 1. Python -------------------------------------------------------------
@@ -36,11 +36,16 @@ goto end
 echo [1/4] Python encontrado:
 %PY% --version
 
-rem --- 2. dependencias -------------------------------------------------------
+rem --- 2. Ambiente virtual (.venv) e dependencias ----------------------------
 echo.
-echo [2/4] Instalando as dependencias do musiclib...
-%PY% -m pip install --upgrade pip --quiet
-%PY% -m pip install -e ".[art,presence]"
+echo [2/4] Criando ambiente isolado (.venv) e instalando dependencias...
+if not exist ".venv\Scripts\python.exe" (
+    %PY% -m venv .venv
+    if errorlevel 1 goto venv_failed
+)
+set "VENV_PY=.venv\Scripts\python.exe"
+"%VENV_PY%" -m pip install --upgrade pip --quiet
+"%VENV_PY%" -m pip install -e ".[art,presence]"
 if errorlevel 1 goto pip_failed
 
 rem --- 3. ffmpeg -------------------------------------------------------------
@@ -75,6 +80,11 @@ echo  ==========================================
 echo    Pronto! Abra o programa com o atalho
 echo    "musiclib" ou com MusicLibrary.bat
 echo  ==========================================
+goto end
+
+:venv_failed
+echo.
+echo  Nao foi possivel criar o ambiente virtual (.venv). Confira sua instalacao do Python.
 goto end
 
 :pip_failed

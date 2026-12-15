@@ -9,9 +9,10 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import catalog_page, menus, playlist_page, smart, theme, tray, visualizer_page
+from . import catalog_page, log, menus, playlist_page, smart, theme, tray, visualizer_page
 from . import player as audio
 from .db import Library, beside, default_path
+from .services import AppState, EventBus
 from .ui import placement
 from .ui.common import COVER, FAILED_LOG, PREVIEW, SESSION_EVERY
 from .ui.desktop import Desktop
@@ -32,6 +33,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
     window, its menus and keys, and closes it."""
 
     def __init__(self, db_path=None):
+        log.setup_logging()
         tray.set_app_id()
         super().__init__()
         self.withdraw()  # shown once built, with its title bar already in the theme's colours
@@ -52,6 +54,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.q = queue.Queue()
         self.busy = False
         self.theme_name = self.lib.get_setting("theme", "dark")
+        self.events = EventBus()
+        self.app_state = AppState(theme_name=self.theme_name)
         try:
             self.font_size = int(self.lib.get_setting("font_size", str(theme.DEFAULT_FONT_SIZE)))
         except ValueError:

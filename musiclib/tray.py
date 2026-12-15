@@ -20,6 +20,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 ICON_PATH = Path(__file__).resolve().parent / "assets" / "musiclib.ico"
 LAUNCHER = Path(__file__).resolve().parent / "launch.py"
@@ -57,7 +59,7 @@ def set_app_id():
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except Exception:
-        pass
+        _logger.debug("Suppressed error in tray", exc_info=True)
 
 
 # ---- taskbar pinning -------------------------------------------------------------------------------------------
@@ -97,7 +99,7 @@ def enable_pinning(root, db_path):
                         props[pid] = text
                 tagged.add(hwnd)
         except Exception:
-            pass  # cosmetic: the window just can't be pinned
+            _logger.debug("Suppressed error in tray", exc_info=True)  # cosmetic: the window just can't be pinned
 
     root.update_idletasks()  # Tk makes the frame window only when it is first needed
     tag()
@@ -442,4 +444,4 @@ class Tray:
         try:
             self.on_action(action)
         except Exception:
-            pass
+            _logger.debug("Suppressed error in tray", exc_info=True)

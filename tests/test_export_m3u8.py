@@ -6,7 +6,7 @@ from musiclib import export
 from musiclib.db import Library
 
 
-class TestEtapa9(unittest.TestCase):
+class TestExportM3u8(unittest.TestCase):
     def test_export_m3u8_uses_relative_paths_and_skips_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

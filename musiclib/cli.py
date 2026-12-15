@@ -5,6 +5,8 @@ from . import dedupe as dd
 from . import download as dl
 from . import export, files, importers, pick, sync
 from .db import Library, beside, default_path
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 
 def _fmt(r):
@@ -174,11 +176,13 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
+    from . import log
+    log.setup_logging()
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
-            pass
+            _logger.debug("Suppressed error in cli", exc_info=True)
     args = parse_args(argv)
     lib = Library(args.db)
     try:

@@ -4,9 +4,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from . import files, resolver, tags
+from . import files, log, resolver, tag_lookup, tags
 from .normalize import safe_filename, track_key
 
+logger = log.get_logger(__name__)
+
+VALID_FORMATS = ("mp3", "opus", "m4a", "flac", "best")
 LARGE_DOWNLOAD = 500   # more songs than this ask for an explicit OK (app) or --yes (command line)
 
 # Errors that another cookie setup can fix: bot check, undecryptable/locked browser cookies, and the
@@ -76,7 +79,26 @@ def _label(row):
     return f"{row['artist']} - {row['title']}" if row["artist"] else row["title"]
 
 
-def _fetch(row, dest, stem, attempt, embed_art, strict_match):
+def _row_get(row, key, default=""):
+    try:
+        v = row[key]
+        return default if v is None else v
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _find_downloaded(dest: Path, stem: str, audio_format: str) -> Path | None:
+    if audio_format != "best":
+        p = dest / f"{stem}.{audio_format}"
+        return p if p.exists() else None
+    for ext in ("opus", "m4a", "mp3", "ogg", "flac", "webm"):
+        p = dest / f"{stem}.{ext}"
+        if p.exists():
+            return p
+    return None
+
+
+def _fetch(row, dest, stem, attempt, embed_art, strict_match, audio_format="mp3", audio_quality="192"):
     import yt_dlp
 
     cookie_opts = _ydl_cookie_opts(attempt)
@@ -87,44 +109,57 @@ def _fetch(row, dest, stem, attempt, embed_art, strict_match):
             if strict_match:
                 raise RuntimeError("no convincing YouTube match (use --loose to take the first search result)")
             url = f"ytsearch1:{row['artist']} {row['title']}".strip()
-    post = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}]
+    fmt = (audio_format or "mp3").strip().lower()
+    if fmt not in VALID_FORMATS:
+        fmt = "mp3"
+    qual = str(audio_quality or "192").strip()
+    post = []
+    if fmt != "best":
+        post.append({"key": "FFmpegExtractAudio", "preferredcodec": fmt, "preferredquality": qual})
     opts = {
         "format": "bestaudio/best",
         "outtmpl": str(dest / f"{stem}.%(ext)s"),
         "quiet": True, "noprogress": True, "no_warnings": True,
         "noplaylist": True,
     }
-    if embed_art:
+    if embed_art and fmt != "best":
         opts["writethumbnail"] = True
         post += [{"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"},
                  {"key": "EmbedThumbnail"}]
         # video thumbnails are 16:9; crop the centre square so players show proper cover art
         opts["postprocessor_args"] = {"thumbnailsconvertor+ffmpeg_o": ["-c:v", "mjpeg", "-vf", "crop=ih:ih"]}
-    opts["postprocessors"] = post
+    if post:
+        opts["postprocessors"] = post
     opts.update(cookie_opts)
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.download([url])
 
 
 def download_track(row, dest: Path, cookies_from_browser=None, cookies_file=None, strategy=None,
-                   embed_art=True, strict_match=True):
-    """Download one track as a tagged mp3 with yt-dlp (needs ffmpeg). Returns the file path."""
+                   embed_art=True, strict_match=True, audio_format="mp3", audio_quality="192"):
+    """Download one track with yt-dlp (needs ffmpeg for transcoding). Returns the file path."""
     dest = Path(dest)
+    fmt = (audio_format or "mp3").strip().lower()
+    if fmt not in VALID_FORMATS:
+        fmt = "mp3"
     stem = safe_filename(_label(row))
-    target = dest / f"{stem}.mp3"
-    if target.exists():
-        return str(target)
+    existing = _find_downloaded(dest, stem, fmt)
+    if existing is not None:
+        return str(existing)
     strategy = strategy or CookieStrategy(cookies_from_browser, cookies_file, auto=False)
     last = None
     for attempt in strategy.snapshot():
         try:
+            fetch_kw = {} if (fmt == "mp3" and str(audio_quality or "192").strip() == "192") else {
+                "audio_format": fmt, "audio_quality": audio_quality,
+            }
             try:
-                _fetch(row, dest, stem, attempt, embed_art, strict_match)
+                _fetch(row, dest, stem, attempt, embed_art, strict_match, **fetch_kw)
             except Exception as exc:
-                if target.exists():
-                    pass  # audio is there; only the cover-art step failed
+                if _find_downloaded(dest, stem, fmt) is not None:
+                    logger.debug("Cover-art postprocess failed for %s; keeping downloaded audio", stem, exc_info=True)
                 elif embed_art and not is_cookie_problem(exc) and "no convincing" not in str(exc):
-                    _fetch(row, dest, stem, attempt, False, strict_match)  # retry once without artwork
+                    _fetch(row, dest, stem, attempt, False, strict_match, **fetch_kw)  # retry once without artwork
                 else:
                     raise
             strategy.mark_good(attempt)
@@ -136,12 +171,24 @@ def download_track(row, dest: Path, cookies_from_browser=None, cookies_file=None
                 break  # a real failure (video gone, no match...): other cookies will not help
     if last is not None:
         raise last
-    if not target.exists():
+    target = _find_downloaded(dest, stem, fmt)
+    if target is None:
         raise RuntimeError("download produced no file")
+    meta = {
+        "artist": str(_row_get(row, "artist", "")).strip(),
+        "title": str(_row_get(row, "title", "")).strip(),
+        "album": str(_row_get(row, "album", "")).strip(),
+        "year": str(_row_get(row, "year", "")).strip(),
+        "genre": str(_row_get(row, "genre", "")).strip(),
+        "track_number": str(_row_get(row, "track_number", "")).strip(),
+    }
     try:
-        tags.write_tags(target, row["artist"], row["title"], overwrite=True)
+        if any(meta[k] for k in ("album", "year", "genre", "track_number")):
+            tag_lookup.write_tags_and_cover(target, meta, overwrite=True)
+        else:
+            tags.write_tags(target, meta["artist"], meta["title"], overwrite=True)
     except Exception:
-        pass  # tagging is a bonus; the file is good
+        logger.warning("Failed to write post-download tags to %s", target, exc_info=True)
     return str(target)
 
 
@@ -180,11 +227,25 @@ def is_missing(row):
 
 
 def _update_failed_log(failed_log, attempted_keys, failures):
-    """Drop entries for tracks we just retried, then add this run's failures."""
+    """Drop entries for tracks we just retried, then atomically write this run's failures."""
     if not failed_log:
         return
-    keep = [e for e in load_failed(failed_log) if track_key(e.get("artist", ""), e.get("title", "")) not in attempted_keys]
-    Path(failed_log).write_text(json.dumps(keep + failures, ensure_ascii=False, indent=2), encoding="utf-8")
+    target = Path(failed_log)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    keep = [e for e in load_failed(target) if track_key(e.get("artist", ""), e.get("title", "")) not in attempted_keys]
+    payload = json.dumps(keep + failures, ensure_ascii=False, indent=2)
+    tmp = target.with_name(f"{target.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, target)
+    except Exception:
+        logger.warning("Failed to write failure log %s", target, exc_info=True)
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _download_rows(lib, rows, dest, workers, failed_log, progress, cookies_from_browser, cookies_file,
@@ -197,9 +258,14 @@ def _download_rows(lib, rows, dest, workers, failed_log, progress, cookies_from_
         Path(folder).mkdir(parents=True, exist_ok=True)
     strategy = CookieStrategy(cookies_from_browser, cookies_file, auto=auto_cookies)
     ok, failed, attempted = 0, [], set()
+    audio_format = (lib.get_setting("download_format", "mp3") or "mp3").strip().lower() if hasattr(lib, "get_setting") else "mp3"
+    audio_quality = (lib.get_setting("download_quality", "192") or "192").strip() if hasattr(lib, "get_setting") else "192"
+    extra_dl_kw = {} if (audio_format == "mp3" and audio_quality == "192") else {
+        "audio_format": audio_format, "audio_quality": audio_quality,
+    }
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(download_track, r, Path(dest_for.get(r["id"], dest)), strategy=strategy,
-                               embed_art=embed_art, strict_match=strict_match): r for r in rows}
+                               embed_art=embed_art, strict_match=strict_match, **extra_dl_kw): r for r in rows}
         for fut in as_completed(futures):
             if fut.cancelled():
                 continue  # cancelled before it started: not attempted, not failed

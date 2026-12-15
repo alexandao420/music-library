@@ -13,6 +13,8 @@ app window has focus).
 """
 import os
 import threading
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
@@ -107,6 +109,6 @@ class GlobalHotkeys:
                 try:
                     self.on_action(ids[msg.wParam])
                 except Exception:
-                    pass  # a failing handler must never kill the listener
+                    _logger.debug("Suppressed error in hotkeys", exc_info=True)  # a failing handler must never kill the listener
         for n in ids:
             user32.UnregisterHotKey(None, n)

@@ -16,6 +16,8 @@ import inspect
 import os
 import threading
 import time
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 _UNSET = object()
 MAX_FIELD = 128
@@ -271,7 +273,7 @@ class Presence:
             try:
                 client.close()
             except Exception:
-                pass
+                _logger.debug("Suppressed error in presence", exc_info=True)
 
     def _shutdown(self):
         client = self._client
@@ -279,5 +281,5 @@ class Presence:
             try:
                 client.clear()
             except Exception:
-                pass
+                _logger.debug("Suppressed error in presence", exc_info=True)
         self._drop_client()

@@ -1,1 +1,1 @@
--e .[dev,art,presence]
+-e .[art,presence]

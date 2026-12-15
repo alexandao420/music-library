@@ -9,6 +9,8 @@ import threading
 import tkinter as tk
 import wave
 from pathlib import Path
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 BANDS = 16
 FPS = 20
@@ -171,14 +173,14 @@ class AudioSpectrum:
                     self._append_pcm_bytes(data, buf, cancel)
                 return
             except Exception:
-                pass
+                _logger.debug("Suppressed error in visualizer", exc_info=True)
             finally:
                 if proc is not None:
                     try:
                         proc.kill()
                         proc.wait(timeout=1)
                     except Exception:
-                        pass
+                        _logger.debug("Suppressed error in visualizer", exc_info=True)
 
         # Fallback: native .wav reading without ffmpeg
         if Path(path).suffix.lower() == ".wav":
@@ -203,7 +205,7 @@ class AudioSpectrum:
                                 self._frames.append(frame)
                         return
             except Exception:
-                pass
+                _logger.debug("Suppressed error in visualizer", exc_info=True)
 
         with self._lock:
             self._failed = True
@@ -282,7 +284,7 @@ class WinampVisualizer(tk.Canvas):
             try:
                 self.after_cancel(self._after_id)
             except Exception:
-                pass
+                _logger.debug("Suppressed error in visualizer", exc_info=True)
             self._after_id = None
         self.spectrum.clear()
 

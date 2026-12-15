@@ -12,6 +12,8 @@ from rapidfuzz import fuzz
 from . import backup, tags
 from .dedupe import _digits
 from .normalize import norm, split_filename, track_key
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 USER_AGENT = "musiclib/1.0 (https://github.com/alexandao420/music-library)"
 MATCH_THRESHOLD = 82
@@ -175,7 +177,7 @@ def _tag_value(f, key: str) -> str:
         if vals:
             return str(vals[0] or "").strip()
     except Exception:
-        pass
+        _logger.debug("Suppressed error in tag_lookup", exc_info=True)
     return ""
 
 
@@ -262,7 +264,7 @@ def write_tags_and_cover(path, meta: dict, cover_bytes: bytes | None = None, ove
                     f[field] = val
                     written.append(field)
                 except Exception:
-                    pass
+                    _logger.debug("Suppressed error in tag_lookup", exc_info=True)
 
     if written:
         f.save(str(p)) if isinstance(f, EasyID3) else f.save()
@@ -272,7 +274,7 @@ def write_tags_and_cover(path, meta: dict, cover_bytes: bytes | None = None, ove
             if _write_cover_to_file(p, cover_bytes):
                 written.append("cover")
         except Exception:
-            pass
+            _logger.debug("Suppressed error in tag_lookup", exc_info=True)
 
     return written
 

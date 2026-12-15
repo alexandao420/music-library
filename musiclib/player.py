@@ -9,6 +9,8 @@ import re
 import random
 import time
 from pathlib import Path
+from . import log as _log
+_logger = _log.get_logger(__name__)
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
@@ -232,14 +234,14 @@ class Player:
                 if release_media and hasattr(pygame.mixer.music, "unload"):
                     pygame.mixer.music.unload()
             except Exception:
-                pass
+                _logger.debug("Suppressed error in player", exc_info=True)
         if self._vlc_mp is not None:
             try:
                 self._vlc_mp.stop()
                 if release_media:
                     self._vlc_mp.set_media(None)
             except Exception:
-                pass
+                _logger.debug("Suppressed error in player", exc_info=True)
 
     def devices(self):
         """Names of the audio output devices (opens the mixer if needed; [] if they cannot be listed)."""
@@ -292,19 +294,19 @@ class Player:
                 import pygame
                 pygame.mixer.quit()
             except Exception:
-                pass
+                _logger.debug("Suppressed error in player", exc_info=True)
             self._ready = False
         if self._vlc_mp is not None:
             try:
                 self._vlc_mp.release()
             except Exception:
-                pass
+                _logger.debug("Suppressed error in player", exc_info=True)
             self._vlc_mp = None
         if self._vlc_inst is not None:
             try:
                 self._vlc_inst.release()
             except Exception:
-                pass
+                _logger.debug("Suppressed error in player", exc_info=True)
             self._vlc_inst = None
         self._backend = None
 
