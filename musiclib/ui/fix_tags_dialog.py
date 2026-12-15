@@ -95,7 +95,8 @@ class FixTagsDialog:
         self.cancel_btn.pack(side="right", padx=(0, 6))
         self.pause_btn = ttk.Button(r3, text="Pause", style="Side.TButton", command=self._toggle_pause, state="disabled")
         self.pause_btn.pack(side="right", padx=(0, 6))
-        ttk.Button(r3, text="Reset history", style="Side.TButton", command=self._reset_history).pack(side="right", padx=(0, 10))
+        ttk.Button(r3, text="Reset history", style="Side.TButton", command=self._reset_history).pack(side="right", padx=(0, 6))
+        ttk.Button(r3, text="Match report...", style="Side.TButton", command=self.app.open_match_report).pack(side="right", padx=(0, 10))
         self._refresh_pending_label()
 
         # Status & progress

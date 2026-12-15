@@ -330,3 +330,14 @@ class MainArea:
             for r in self.lib.conn.execute(f"SELECT * FROM tracks WHERE id IN ({','.join('?' * len(part))})", part):
                 found[r["id"]] = r
         return [found[i] for i in ids if i in found]
+    def open_match_report(self, initial_mode="unmatched"):
+        """Open (or focus) the Match & Effectiveness Report dialog."""
+        from .match_report_dialog import MatchReportDialog
+        dlg = getattr(self, "_match_report_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.refresh()
+            dlg.deiconify()
+            dlg.lift()
+            return dlg
+        self._match_report_dialog = MatchReportDialog(self, initial_mode=initial_mode)
+        return self._match_report_dialog
