@@ -330,6 +330,53 @@ class MainArea:
             for r in self.lib.conn.execute(f"SELECT * FROM tracks WHERE id IN ({','.join('?' * len(part))})", part):
                 found[r["id"]] = r
         return [found[i] for i in ids if i in found]
+
+    def open_search_dialog(self, initial_scope="all"):
+        """Open (or focus) the unified Search Library dialog."""
+        from .search_dialog import SearchDialog
+        dlg = getattr(self, "_search_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            if initial_scope in ("all", "songs", "playlists", "albums", "artists"):
+                dlg.scope_var.set(initial_scope)
+                dlg._on_scope_change()
+            dlg.deiconify()
+            dlg.lift()
+            dlg.query_entry.focus_set()
+            return dlg
+        self._search_dialog = SearchDialog(self, initial_scope=initial_scope)
+        return self._search_dialog
+
+    def open_song_item(self, track_id):
+        """Jump to a specific song in the Songs view, resetting filters if it is hidden."""
+        self.search.set("")
+        self.playlist.set("(all)")
+        self.owner.set("(all)")
+        self.show.set("all")
+        if hasattr(self, "match_filter"):
+            self.match_filter.set("Both")
+        self.view.set("songs")
+        self._show_view()
+        iid = str(track_id)
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid)
+            self.tree.focus(iid)
+            self.tree.see(iid)
+            self.show_detail()
+            return True
+        return False
+
+    def open_artist_item(self, artist_name):
+        """Jump to a specific artist in the Artists tab."""
+        self.view.set("artists")
+        self._show_view()
+        return self.artists_page.select_item(artist_name)
+
+    def open_album_item(self, album_name, artist_name=""):
+        """Jump to a specific album in the Albums tab."""
+        self.view.set("albums")
+        self._show_view()
+        return self.albums_page.select_item(album_name, artist_name)
+
     def open_match_report(self, initial_mode="unmatched"):
         """Open (or focus) the Match & Effectiveness Report dialog."""
         from .match_report_dialog import MatchReportDialog

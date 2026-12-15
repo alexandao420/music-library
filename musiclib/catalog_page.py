@@ -509,3 +509,37 @@ class CatalogPage:
         from .ui.tag_editor import open_tag_editor
 
         open_tag_editor(self.app, rows)
+
+    def select_item(self, name, secondary=""):
+        """Select a specific artist or album in the left tree, resetting filters if needed."""
+        self.filter.set("")
+        self.show.set("all")
+        self.meta_var.set("All tags")
+        self.genre_var.set("(all)")
+        self.year_var.set("(all)")
+        self.refresh()
+        target = (name or "").strip().casefold()
+        sec = (secondary or "").strip().casefold()
+        best = None
+        for iid in self.tree.get_children():
+            if self.mode == "artists":
+                text = str(self.tree.item(iid, "text") or "").strip().casefold()
+                if text == target:
+                    best = iid
+                    break
+            else:
+                vals = self.tree.item(iid, "values")
+                label = str(vals[0] if vals else "").strip().casefold()
+                expected = f"{target} — {sec}" if sec else target
+                if label == expected or (not sec and label.startswith(target + " —")):
+                    best = iid
+                    break
+                if best is None and target and target in label:
+                    best = iid
+        if best is not None:
+            self.tree.selection_set(best)
+            self.tree.focus(best)
+            self.tree.see(best)
+            self._on_left_select()
+            return True
+        return False

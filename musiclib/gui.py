@@ -146,6 +146,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         for text, val in (("Songs", "songs"), ("Playlists", "playlists"), ("Artists", "artists"), ("Albums", "albums"), ("Visualizer", "visualizer")):
             ttk.Radiobutton(switch, text=text, value=val, variable=self.view, style="Seg.TRadiobutton",
                             takefocus=False, command=self._show_view).pack(side="left")
+        ttk.Button(switch, text="Search...", style="Side.TButton", takefocus=False,
+                   command=self.open_search_dialog).pack(side="left", padx=(8, 0))
         self._songs_bar = top = ttk.Frame(row)
         ttk.Label(top, text="Playlist", style="Dim.TLabel").pack(side="left")
         self.playlist = tk.StringVar(value="(all)")
@@ -293,6 +295,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_command(label="Save the shown list as a playlist...", command=self.save_shown_as_playlist)
         m.add_command(label="Save the queue as a playlist...", command=self.save_queue_as_playlist)
         m = menu("Library")
+        m.add_command(label="Search library...", accelerator="Ctrl+F", command=self.open_search_dialog)
+        m.add_separator()
         m.add_command(label="Relink loose files to library tracks...", command=self.relink)
         m.add_command(label="Find duplicates (by name)", command=self.dedupe)
         m.add_command(label="Find duplicates (by audio fingerprint)", command=self.dedupe_audio)
@@ -351,6 +355,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
                           command=self._show_view)
         m.add_radiobutton(label="Visualizer", variable=self.view, value="visualizer", accelerator="Ctrl+5",
                           command=self._show_view)
+        m.add_command(label="Search library...", accelerator="Ctrl+F", command=self.open_search_dialog)
         m.add_separator()
         m.add_command(label="Switch dark / light theme", command=self.toggle_theme)
         size_menu = self._new_menu()
@@ -405,6 +410,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.bind_all("<Control-Left>", lambda e: self.player.previous())
         self.bind_all("<Control-e>", self._ctrl_e)
         self.bind_all("<Control-E>", self._ctrl_e)
+        self.bind_all("<Control-f>", lambda e: (self.open_search_dialog(), "break")[1])
+        self.bind_all("<Control-F>", lambda e: (self.open_search_dialog(), "break")[1])
         # the same Ctrl+Alt+arrows as the global hotkeys, for when those are off or unavailable
         for key, action in (("Up", "play_pause"), ("Right", "next"), ("Left", "previous"), ("Down", "random")):
             self.bind_all(f"<Control-Alt-{key}>", lambda e, a=action: self._hotkey(a))
