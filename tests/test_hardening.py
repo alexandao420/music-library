@@ -96,6 +96,13 @@ class TestDbHardening(unittest.TestCase):
         self.assertEqual(row["genre"], "Rock")
         self.assertEqual(row["track_number"], "2")
 
+        # Positional dict form (as called by ui/tag_editor.py)
+        surviving2 = self.lib.update_track_metadata(t1, {"album": "Dark Side", "year": "1973"})
+        self.assertEqual(surviving2, t1)
+        row_dict = self.lib.conn.execute("SELECT album, year FROM tracks WHERE id=?", (t1,)).fetchone()
+        self.assertEqual(row_dict["album"], "Dark Side")
+        self.assertEqual(row_dict["year"], "1973")
+
         # Collision raises ValueError by default and does not desync key
         with self.assertRaises(ValueError):
             self.lib.update_track_metadata(t1, artist="Pink Floyd", title="Money")

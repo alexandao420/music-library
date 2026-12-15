@@ -487,6 +487,7 @@ class Library:
     def update_track_metadata(
         self,
         track_id,
+        fields=None,
         *,
         artist=None,
         title=None,
@@ -498,10 +499,24 @@ class Library:
     ):
         """Update track metadata while keeping the normalized `key` strictly in sync.
 
+        Accepts either a `fields` dict (as passed by tag_editor) or keyword arguments.
         If changing artist/title collides with another track's key, raises ValueError unless
         merge_on_conflict=True (in which case this track is merged into the existing one).
         Returns the surviving track_id.
         """
+        if isinstance(fields, dict):
+            if artist is None and "artist" in fields:
+                artist = fields["artist"]
+            if title is None and "title" in fields:
+                title = fields["title"]
+            if album is None and "album" in fields:
+                album = fields["album"]
+            if year is None and "year" in fields:
+                year = fields["year"]
+            if genre is None and "genre" in fields:
+                genre = fields["genre"]
+            if track_number is None and "track_number" in fields:
+                track_number = fields["track_number"]
         row = self.conn.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
         if row is None:
             raise ValueError(f"no track with id {track_id}")
