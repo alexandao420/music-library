@@ -6,10 +6,12 @@ from tkinter import ttk
 PALETTES = {
     "dark": dict(bg="#121212", surface="#1c1c1c", surface2="#262626", fg="#f2f2f2", fg2="#b5b5b5",
                  accent="#338ced", accent_fg="#ffffff", select="#25456e", stripe="#181818", border="#333333",
-                 playing="#1d3a5c", field="#1c1c1c"),
+                 playing="#1d3a5c", field="#1c1c1c",
+                 sb_trough="#161616", sb_thumb="#636b78", sb_hover="#848d9c", sb_arrow="#e0e5ee"),
     "light": dict(bg="#f3f3f3", surface="#ffffff", surface2="#e6e6e6", fg="#141414", fg2="#4f4f4f",
                   accent="#257de0", accent_fg="#ffffff", select="#cfe3fb", stripe="#f8f8f8", border="#d0d0d0",
-                  playing="#dcebfc", field="#ffffff"),
+                  playing="#dcebfc", field="#ffffff",
+                  sb_trough="#e1e4e8", sb_thumb="#848c97", sb_hover="#5a6370", sb_arrow="#24292f"),
 }
 DEFAULT_FONT_SIZE = 12
 FONT_SIZES = (("Normal (10 pt)", 10), ("Comfortable (12 pt)", 12), ("Large (14 pt)", 14))
@@ -117,8 +119,16 @@ def apply(root, name="dark", font_size=None):
     st.configure("Treeview.Heading", background=p["surface2"], foreground=p["fg2"], relief="flat",
                  padding=(8, 6), font=FONT_BOLD)
     st.map("Treeview.Heading", background=[("active", p["border"])])
-    st.configure("Vertical.TScrollbar", background=p["surface2"], troughcolor=p["bg"], arrowcolor=p["fg2"],
-                 bordercolor=p["bg"])
+    sb_cfg = dict(background=p["sb_thumb"], troughcolor=p["sb_trough"], arrowcolor=p["sb_arrow"],
+                  bordercolor=p["border"], lightcolor=p["sb_thumb"], darkcolor=p["sb_thumb"],
+                  gripcount=3, width=16, arrowsize=14)
+    for sb_style in ("TScrollbar", "Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        st.configure(sb_style, **sb_cfg)
+        st.map(sb_style,
+               background=[("pressed", p["accent"]), ("active", p["sb_hover"])],
+               lightcolor=[("pressed", p["accent"]), ("active", p["sb_hover"])],
+               darkcolor=[("pressed", p["accent"]), ("active", p["sb_hover"])],
+               arrowcolor=[("pressed", p["accent_fg"]), ("active", p["fg"])])
     st.configure("Horizontal.TScale", background=p["fg2"], troughcolor=p["surface2"], bordercolor=p["surface"],
                  lightcolor=p["fg2"], darkcolor=p["fg2"])
     st.map("Horizontal.TScale", background=[("active", p["accent"])], lightcolor=[("active", p["accent"])],
