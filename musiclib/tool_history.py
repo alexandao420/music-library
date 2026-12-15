@@ -70,6 +70,28 @@ def filter_unmatched(lib, tool: str, rows: list) -> list:
     return [r for r in rows if int(r["id"]) in unm]
 
 
+def filter_matched(lib, tool: str, rows: list) -> list:
+    """Return rows whose recorded status starts with 'verified:'."""
+    ver = verified_ids(lib, tool)
+    if not ver:
+        return []
+    return [r for r in rows if int(r["id"]) in ver]
+
+
+def filter_by_match_mode(lib, tool: str, rows: list, mode: str) -> list:
+    """Filter rows by 'both'/'all', 'matched', 'unmatched', or 'unchecked'/'not checked'."""
+    m = (mode or "both").strip().lower()
+    if m in ("both", "all", ""):
+        return list(rows)
+    if m == "matched":
+        return filter_matched(lib, tool, rows)
+    if m == "unmatched":
+        return filter_unmatched(lib, tool, rows)
+    if m in ("unchecked", "not checked"):
+        return filter_unseen(lib, tool, rows)
+    return list(rows)
+
+
 def mark_many(lib, tool: str, track_ids: list[int], status: str = "done") -> None:
     if not track_ids:
         return

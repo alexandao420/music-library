@@ -62,6 +62,8 @@ class MainArea:
         """Show a playlist of the Playlists page in the song list, all of it: no search, no Local/Missing filter."""
         self.search.set("")
         self.show.set("all")
+        if hasattr(self, "match_filter"):
+            self.match_filter.set("Both")
         self.view.set("songs")
         self._focus_playlist(r)
         self._show_view()
@@ -142,8 +144,11 @@ class MainArea:
         return self._search_filter(self._base_rows())
 
     def _base_rows(self):
-        """The songs the Playlist, Owner and All/Local/Missing/Unmatched choices give, before the search narrows them."""
+        """The songs the Playlist, Owner, Show and Match choices give, before the search narrows them."""
         mode = self.show.get()
+        match_mode = self.match_filter.get() if hasattr(self, "match_filter") else "Both"
+        if mode == "unmatched":
+            match_mode = "Unmatched"
         local = {"all": None, "local": True, "missing": False, "unmatched": True}.get(mode)
         sm = self._smart_name()
         if sm:
@@ -156,9 +161,8 @@ class MainArea:
                 rows = [r for r in rows if bool(r["local_path"]) == local]
         else:
             rows = self.lib.tracks(playlist=self._playlist_arg(), local=local)
-        if mode == "unmatched":
-            unm = tool_history.unmatched_ids(self.lib, "fix_tags")
-            rows = [r for r in rows if int(r["id"]) in unm]
+        if match_mode and match_mode.lower() not in ("both", "all"):
+            rows = tool_history.filter_by_match_mode(self.lib, "fix_tags", rows, match_mode)
         if self.owner.get() != "(all)":
             rows = [r for r in rows if any(self._owner_match(o) for _, o in self.membership.get(r["id"], []))]
         return rows
@@ -229,7 +233,7 @@ class MainArea:
         if cur != getattr(self, "_sort_for", None):  # a playlist opens in its own order, the rest by artist
             self._sort_for = cur
             self._sort = ("order", False) if self._playlist_arg() else ("artist", False)
-        key = (cur, self.owner.get(), self.show.get())
+        key = (cur, self.owner.get(), self.show.get(), self.match_filter.get() if hasattr(self, "match_filter") else "Both")
         if not (typed and self._base is not None and self._base[0] == key):
             pl = self._playlist_arg()
             self._rank = {tid: n for n, tid in enumerate(self.lib.playlist_order(pl), 1)} if pl else {}

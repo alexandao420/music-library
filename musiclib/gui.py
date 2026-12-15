@@ -158,8 +158,19 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.owner_box.pack(side="left", padx=(4, 10))
         self.owner_box.bind("<<ComboboxSelected>>", lambda e: self._owner_changed())
         self.show = tk.StringVar(value="all")
-        for text, val in (("All", "all"), ("Local", "local"), ("Missing", "missing"), ("Unmatched", "unmatched")):
+        for text, val in (("All", "all"), ("Local", "local"), ("Missing", "missing")):
             ttk.Radiobutton(top, text=text, value=val, variable=self.show, command=self.refresh).pack(side="left", padx=3)
+        ttk.Label(top, text="Match", style="Dim.TLabel").pack(side="left", padx=(8, 4))
+        self.match_filter = tk.StringVar(value="Both")
+        self.match_box = ttk.Combobox(
+            top,
+            textvariable=self.match_filter,
+            values=("Both", "Matched", "Unmatched", "Not checked"),
+            state="readonly",
+            width=11,
+        )
+        self.match_box.pack(side="left", padx=(0, 8))
+        self.match_box.bind("<<ComboboxSelected>>", lambda e: self.refresh())
         self.search = tk.StringVar()
         self.search_entry = ttk.Entry(top, textvariable=self.search, width=30)
         self.search_entry.pack(side="right")
