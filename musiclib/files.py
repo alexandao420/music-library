@@ -1,4 +1,5 @@
 import concurrent.futures
+import hashlib
 import os
 import re
 import shutil
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from rapidfuzz import fuzz
 
+from . import fingerprint
 from .dedupe import _digits, _duration_verdict
 from .normalize import clean_title, norm, split_filename, strip_video_id, track_key
 
@@ -180,6 +182,118 @@ def clean_numeric_artists(lib) -> int:
     return fixed
 
 
+def _file_sha256(path: str | Path, chunk_size: int = 1024 * 1024) -> str | None:
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while True:
+                buf = f.read(chunk_size)
+                if not buf:
+                    break
+                h.update(buf)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _decode_fp(raw) -> list[int] | None:
+    if not raw:
+        return None
+    if isinstance(raw, str):
+        try:
+            return fingerprint.decode(raw)
+        except Exception:
+            return None
+    if isinstance(raw, (list, tuple)):
+        if len(raw) == 2 and isinstance(raw[1], list):
+            return raw[1]
+        return list(raw)
+    return None
+
+
+def _compute_fp(path: str | Path) -> list[int] | None:
+    try:
+        res = fingerprint.compute(path)
+        if isinstance(res, tuple) and len(res) == 2:
+            return res[1]
+        return list(res) if res else None
+    except Exception:
+        return None
+
+
+def compare_audio_files(path_a: str | Path, path_b: str | Path, *,
+                        fp_a: str | None = None, dur_a: float | None = None,
+                        dur_b: float | None = None, threshold: float = 0.85):
+    """Compare two audio files on disk.
+
+    Returns (verdict, similarity, fp_a_encoded, fp_b_encoded) where verdict is 'same' or 'different'.
+    """
+    h_a = _file_sha256(path_a)
+    h_b = _file_sha256(path_b)
+    if h_a and h_b and h_a == h_b:
+        return "same", 1.0, fp_a, None
+
+    if fingerprint.fpcalc_path():
+        fa = _decode_fp(fp_a) or _compute_fp(path_a)
+        fb = _compute_fp(path_b)
+        enc_a = fp_a if isinstance(fp_a, str) and fp_a else (fingerprint.encode(fa) if fa else None)
+        enc_b = fingerprint.encode(fb) if fb else None
+        if fa and fb:
+            sim = fingerprint.similarity(fa, fb)
+            return ("same" if sim >= threshold else "different"), sim, enc_a, enc_b
+        return "different", None, enc_a, enc_b
+
+    if dur_a is not None and dur_b is not None and abs(float(dur_a) - float(dur_b)) > 10.0:
+        return "different", 0.0, fp_a, None
+    return "different", None, fp_a, None
+
+
+def next_alt_title(lib, artist: str, title: str) -> str:
+    """Return a unique title using the '[Alt N]' pattern when two different audios share a name."""
+    base = re.sub(r"\s*\[Alt \d+\]$", "", (title or "").strip(), flags=re.IGNORECASE).strip() or (title or "").strip()
+    n = 2
+    while True:
+        candidate = f"{base} [Alt {n}]"
+        if lib.track_id_for_key(track_key(artist, candidate)) is None:
+            return candidate
+        n += 1
+
+
+def _write_collision_report(lib, summary: dict) -> str | None:
+    same = summary.get("collision_same_audio") or []
+    diff = summary.get("collision_diff_audio") or []
+    if not (same or diff):
+        return None
+    db_path = getattr(lib, "path", ":memory:")
+    if not db_path or str(db_path) == ":memory:":
+        return None
+    target = Path(db_path).resolve().parent / "last_import_collisions.txt"
+    lines = [
+        f"Import collision report ({time.strftime('%Y-%m-%d %H:%M:%S')})",
+        f"Same-audio duplicates merged/kept: {len(same)}",
+        f"Different-audio conflicts renamed ([Alt N]): {len(diff)}",
+        "",
+    ]
+    if same:
+        lines.append("=== MERGED SAME-AUDIO DUPLICATES ===")
+        for item in same:
+            sim_txt = f" (similarity {item['similarity']:.0%})" if item.get("similarity") is not None else ""
+            lines.append(f"- {item['artist']} - {item['title']}{sim_txt}")
+            lines.append(f"    Kept:      {item['kept_path']}")
+            lines.append(f"    Duplicate: {item['duplicate_path']}")
+        lines.append("")
+    if diff:
+        lines.append("=== RENAMED DIFFERENT-AUDIO CONFLICTS ===")
+        for item in diff:
+            sim_txt = f" (similarity {item['similarity']:.0%})" if item.get("similarity") is not None else ""
+            lines.append(f"- {item['artist']} - {item['original_title']} -> {item['assigned_title']}{sim_txt}")
+            lines.append(f"    Existing:  {item['existing_path']}")
+            lines.append(f"    New file:  {item['new_path']}")
+        lines.append("")
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return str(target)
+
+
 def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=None,
                 commit_every=COMMIT_EVERY_FILES, rescan=False) -> dict:
     """Link audio files under root to library tracks. Unmatched files become local-only tracks.
@@ -188,7 +302,7 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
     """
     root = Path(root)
     all_files = list(_walk_audio(root))
-    summary = {"files": len(all_files), "skipped": 0, "matched": 0, "fuzzy": 0, "orphans": 0, "errors": 0, "error_samples": []}
+    summary = {"files": len(all_files), "skipped": 0, "matched": 0, "fuzzy": 0, "orphans": 0, "merged_duplicates": 0, "renamed_conflicts": 0, "collision_same_audio": [], "collision_diff_audio": [], "errors": 0, "error_samples": []}
 
     if not rescan:
         known = {
@@ -272,6 +386,49 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
                     if tid is None:
                         loose.append((p, artist, title, dur, album, year, track_number))
                         continue
+                    existing = lib.conn.execute(
+                        "SELECT local_path, duration, fingerprint FROM tracks WHERE id=?", (tid,)
+                    ).fetchone()
+                    ex_lp = existing["local_path"] if existing else None
+                    if ex_lp and not file_gone(ex_lp) and os.path.normcase(os.path.abspath(ex_lp)) != os.path.normcase(os.path.abspath(p)):
+                        verdict, sim, fp_a, fp_b = compare_audio_files(
+                            ex_lp, p,
+                            fp_a=existing["fingerprint"],
+                            dur_a=existing["duration"],
+                            dur_b=dur,
+                        )
+                        if verdict == "same":
+                            if fp_a and not existing["fingerprint"]:
+                                lib.conn.execute("UPDATE tracks SET fingerprint=? WHERE id=?", (fp_a, tid))
+                            summary["merged_duplicates"] += 1
+                            summary["collision_same_audio"].append({
+                                "artist": artist,
+                                "title": title,
+                                "kept_path": ex_lp,
+                                "duplicate_path": str(p),
+                                "similarity": sim,
+                            })
+                        else:
+                            alt_title = next_alt_title(lib, artist, title)
+                            new_tid = lib.upsert_track(artist, alt_title, local_path=str(p), duration=dur)
+                            if has_ext_meta and (album or year or track_number):
+                                lib.conn.execute(
+                                    "UPDATE tracks SET album=NULLIF(?,''), year=NULLIF(?,''), track_number=NULLIF(?,'') WHERE id=?",
+                                    (album, year, track_number, new_tid),
+                                )
+                            if fp_b:
+                                lib.conn.execute("UPDATE tracks SET fingerprint=? WHERE id=?", (fp_b, new_tid))
+                            summary["renamed_conflicts"] += 1
+                            summary["collision_diff_audio"].append({
+                                "artist": artist,
+                                "original_title": title,
+                                "assigned_title": alt_title,
+                                "existing_path": ex_lp,
+                                "new_path": str(p),
+                                "similarity": sim,
+                            })
+                        done_one()
+                        continue
                     link(p, dur, tid, album, year, track_number)
                     summary["matched"] += 1
                     done_one()
@@ -282,6 +439,49 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
                 break
             tid = lib.track_id_for_key(track_key(artist, title))
             if tid is not None:
+                existing = lib.conn.execute(
+                    "SELECT local_path, duration, fingerprint FROM tracks WHERE id=?", (tid,)
+                ).fetchone()
+                ex_lp = existing["local_path"] if existing else None
+                if ex_lp and not file_gone(ex_lp) and os.path.normcase(os.path.abspath(ex_lp)) != os.path.normcase(os.path.abspath(p)):
+                    verdict, sim, fp_a, fp_b = compare_audio_files(
+                        ex_lp, p,
+                        fp_a=existing["fingerprint"],
+                        dur_a=existing["duration"],
+                        dur_b=dur,
+                    )
+                    if verdict == "same":
+                        if fp_a and not existing["fingerprint"]:
+                            lib.conn.execute("UPDATE tracks SET fingerprint=? WHERE id=?", (fp_a, tid))
+                        summary["merged_duplicates"] += 1
+                        summary["collision_same_audio"].append({
+                            "artist": artist,
+                            "title": title,
+                            "kept_path": ex_lp,
+                            "duplicate_path": str(p),
+                            "similarity": sim,
+                        })
+                    else:
+                        alt_title = next_alt_title(lib, artist, title)
+                        new_tid = lib.upsert_track(artist, alt_title, local_path=str(p), duration=dur)
+                        if has_ext_meta and (album or year or track_number):
+                            lib.conn.execute(
+                                "UPDATE tracks SET album=NULLIF(?,''), year=NULLIF(?,''), track_number=NULLIF(?,'') WHERE id=?",
+                                (album, year, track_number, new_tid),
+                            )
+                        if fp_b:
+                            lib.conn.execute("UPDATE tracks SET fingerprint=? WHERE id=?", (fp_b, new_tid))
+                        summary["renamed_conflicts"] += 1
+                        summary["collision_diff_audio"].append({
+                            "artist": artist,
+                            "original_title": title,
+                            "assigned_title": alt_title,
+                            "existing_path": ex_lp,
+                            "new_path": str(p),
+                            "similarity": sim,
+                        })
+                    done_one()
+                    continue
                 link(p, dur, tid, album, year, track_number)
                 summary["matched"] += 1
                 done_one()
@@ -303,6 +503,9 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
             done_one()
         lib.conn.commit()
         clean_numeric_artists(lib)
+        report_path = _write_collision_report(lib, summary)
+        if report_path:
+            summary["collision_report_path"] = report_path
     except BaseException:
         lib.conn.rollback()
         raise
@@ -459,6 +662,18 @@ def format_scan_summary(summary: dict) -> str:
         f"Matched: {summary.get('matched', 0)} · Fuzzy: {summary.get('fuzzy', 0)} · Added: {summary.get('orphans', 0)}",
         f"Skipped (already indexed): {summary.get('skipped', 0)}",
     ]
+    merged = summary.get("merged_duplicates", 0)
+    renamed = summary.get("renamed_conflicts", 0)
+    if merged or renamed:
+        lines.append(f"Name collisions: {merged} same-audio merged · {renamed} different-audio renamed ([Alt N])")
+        for item in (summary.get("collision_same_audio") or [])[:5]:
+            lines.append(f"  [merged] {item['artist']} - {item['title']} (dup: {Path(item['duplicate_path']).name})")
+        for item in (summary.get("collision_diff_audio") or [])[:5]:
+            lines.append(f"  [alt] {item['artist']} - {item['original_title']} -> {item['assigned_title']}")
+        if summary.get("collision_report_path"):
+            lines.append(f"Full collision report: {summary['collision_report_path']}")
+        if renamed:
+            lines.append("Tip: search '[Alt ' in Search/Songs to review renamed tracks.")
     errs = summary.get("errors", 0)
     if errs:
         lines.append(f"Tag read errors (used filename): {errs}")
