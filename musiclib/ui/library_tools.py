@@ -824,3 +824,259 @@ class LibraryTools:
             win.after(0, _on_finish, None)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def clean_empty_folders(self):
+        from ..services import folder_cleanup, library_audit
+
+        win = self._toplevel("Clean empty / cover-only folders", "1000x600")
+        cancel = threading.Event()
+        state = {"busy": False, "seq": 0}
+        items_by_iid = {}
+        selected = {}
+
+        top = ttk.Frame(win, padding=(10, 8))
+        top.pack(fill="x")
+        ttk.Label(top, text="Folder:").pack(side="left")
+        root_var = tk.StringVar(value=folder_cleanup.infer_music_root(self.lib))
+        root_entry = ttk.Entry(top, textvariable=root_var)
+        root_entry.pack(side="left", fill="x", expand=True, padx=(6, 6))
+
+        def _browse():
+            if state["busy"]:
+                return
+            chosen = filedialog.askdirectory(title="Select music root folder", initialdir=root_var.get() or None, parent=win)
+            if chosen:
+                root_var.set(chosen)
+
+        browse_btn = ttk.Button(top, text="Browse...", style="Side.TButton", command=_browse)
+        browse_btn.pack(side="left", padx=(0, 6))
+
+        cover_var = tk.BooleanVar(value=True)
+        cover_chk = ttk.Checkbutton(top, text="Include cover-only folders", variable=cover_var)
+        cover_chk.pack(side="left", padx=(0, 8))
+
+        scan_btn = ttk.Button(top, text="Scan", style="Accent.TButton")
+        scan_btn.pack(side="left", padx=(0, 6))
+        stop_btn = ttk.Button(top, text="Stop", style="Side.TButton", state="disabled")
+        stop_btn.pack(side="left")
+
+        status_var = tk.StringVar(value="Choose a root folder and click Scan.")
+        ttk.Label(win, textvariable=status_var, style="Dim.TLabel", padding=(10, 0)).pack(fill="x")
+        pbar = ttk.Progressbar(win, mode="indeterminate", length=200)
+        pbar.pack(fill="x", padx=10, pady=(4, 6))
+
+        mid = ttk.Frame(win, padding=(10, 0))
+        mid.pack(fill="both", expand=True)
+        cols = ("sel", "kind", "covers", "size", "path")
+        tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
+        specs = (
+            ("sel", "Del", 44, "center"),
+            ("kind", "Type", 110, "w"),
+            ("covers", "Cover files", 180, "w"),
+            ("size", "Size", 80, "e"),
+            ("path", "Folder Path", 520, "w"),
+        )
+        for cid, title, width, anchor in specs:
+            tree.heading(cid, text=title, anchor=anchor)
+            tree.column(cid, width=width, anchor=anchor, stretch=(cid in ("covers", "path")))
+        enable_tree_sorting(tree, [(cid, title) for cid, title, _w, _a in specs], numeric_cols=("size",))
+        ysb = ttk.Scrollbar(mid, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=ysb.set)
+        tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="left", fill="y")
+
+        def _toggle(iid):
+            if state["busy"] or iid not in selected:
+                return
+            selected[iid] = not selected[iid]
+            vals = list(tree.item(iid, "values"))
+            vals[0] = "☑" if selected[iid] else "☐"
+            tree.item(iid, values=vals)
+
+        tree.bind("<Button-1>", lambda e: _toggle(tree.identify_row(e.y)))
+        tree.bind("<space>", lambda _e: [_toggle(i) for i in tree.selection()])
+
+        def _select_all(flag):
+            if state["busy"]:
+                return
+            for iid in list(selected):
+                selected[iid] = flag
+                vals = list(tree.item(iid, "values"))
+                vals[0] = "☑" if flag else "☐"
+                tree.item(iid, values=vals)
+
+        bot = ttk.Frame(win, padding=(10, 8))
+        bot.pack(fill="x")
+        sel_all_btn = ttk.Button(bot, text="Select all", style="Side.TButton", command=lambda: _select_all(True))
+        sel_all_btn.pack(side="left")
+        sel_none_btn = ttk.Button(bot, text="Select none", style="Side.TButton", command=lambda: _select_all(False))
+        sel_none_btn.pack(side="left", padx=(6, 0))
+        del_btn = ttk.Button(bot, text=f"Move selected to {files.BIN}", style="Accent.TButton", state="disabled")
+        del_btn.pack(side="right")
+
+        def _set_busy(flag, determinate=False):
+            state["busy"] = flag
+            st_idle = "disabled" if flag else "normal"
+            scan_btn.configure(state=st_idle)
+            browse_btn.configure(state=st_idle)
+            cover_chk.configure(state=st_idle)
+            sel_all_btn.configure(state=st_idle)
+            sel_none_btn.configure(state=st_idle)
+            stop_btn.configure(state="normal" if flag else "disabled")
+            if flag:
+                del_btn.configure(state="disabled")
+                pbar.configure(mode="determinate" if determinate else "indeterminate")
+                if not determinate:
+                    pbar.start(12)
+            else:
+                pbar.stop()
+                pbar.configure(mode="determinate", value=0)
+                del_btn.configure(state="normal" if items_by_iid else "disabled")
+
+        def _clear_tree():
+            items_by_iid.clear()
+            selected.clear()
+            tree.delete(*tree.get_children())
+
+        def _start_scan():
+            root = root_var.get().strip()
+            if not root or not Path(root).is_dir():
+                return messagebox.showwarning("Clean folders", "Choose an existing folder first.", parent=win)
+            cancel.clear()
+            _clear_tree()
+            _set_busy(True, determinate=False)
+            status_var.set("Scanning folders...")
+            include_covers = bool(cover_var.get())
+
+            def on_prog(scanned, found):
+                if win.winfo_exists():
+                    win.after(0, lambda: status_var.set(f"Scanned {scanned} folder(s) · {found} removable found..."))
+
+            def on_done(found, err=None):
+                if not win.winfo_exists():
+                    return
+                _set_busy(False)
+                if err:
+                    status_var.set("Scan failed.")
+                    return messagebox.showerror("Clean folders", str(err), parent=win)
+                n_empty = 0
+                n_cover = 0
+                for item in found:
+                    state["seq"] += 1
+                    iid = str(state["seq"])
+                    items_by_iid[iid] = item
+                    selected[iid] = True
+                    if item["kind"] == "Empty":
+                        n_empty += 1
+                    else:
+                        n_cover += 1
+                    tree.insert(
+                        "",
+                        "end",
+                        iid=iid,
+                        values=(
+                            "☑",
+                            item["kind"],
+                            item["cover_names"] or "—",
+                            library_audit.format_file_size(item["size"]),
+                            item["path"],
+                        ),
+                    )
+                prefix = "Stopped" if cancel.is_set() else "Done"
+                status_var.set(f"{prefix}: {len(found)} folder(s) ({n_empty} empty, {n_cover} cover-only).")
+                del_btn.configure(state="normal" if found else "disabled")
+
+            def worker():
+                try:
+                    found = folder_cleanup.scan_empty_folders(
+                        root,
+                        include_cover_only=include_covers,
+                        on_progress=on_prog,
+                        cancel=cancel,
+                    )
+                except Exception as exc:
+                    win.after(0, on_done, [], exc)
+                    return
+                win.after(0, on_done, found, None)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _start_delete():
+            chosen_iids = [iid for iid, on in selected.items() if on and iid in items_by_iid]
+            if not chosen_iids:
+                return messagebox.showinfo("Clean folders", "Select at least one folder.", parent=win)
+            if not messagebox.askyesno(
+                f"Move to {files.BIN}",
+                f"Move {len(chosen_iids)} empty / cover-only folder(s) to the {files.BIN}?",
+                icon="warning",
+                default="no",
+                parent=win,
+            ):
+                return
+            cancel.clear()
+            _set_busy(True, determinate=True)
+            pbar.configure(maximum=len(chosen_iids), value=0)
+            status_var.set(f"Moving {len(chosen_iids)} folder(s) to {files.BIN}...")
+            chosen_paths = [items_by_iid[iid]["path"] for iid in chosen_iids]
+            include_covers = bool(cover_var.get())
+
+            def on_prog(done, total):
+                if win.winfo_exists():
+                    win.after(0, lambda: (
+                        pbar.configure(maximum=max(total, 1), value=done),
+                        status_var.set(f"Moved {done}/{total} folder(s)..."),
+                    ))
+
+            def on_done(res, err=None):
+                if not win.winfo_exists():
+                    return
+                if err:
+                    _set_busy(False)
+                    status_var.set("Cleanup failed.")
+                    return messagebox.showerror("Clean folders", str(err), parent=win)
+                deleted_set = set(res.deleted)
+                for iid in list(chosen_iids):
+                    if items_by_iid[iid]["path"] in deleted_set:
+                        items_by_iid.pop(iid, None)
+                        selected.pop(iid, None)
+                        if tree.exists(iid):
+                            tree.delete(iid)
+                _set_busy(False)
+                msg = (
+                    f"Moved {len(res.deleted)} folder(s) to {files.BIN}"
+                    f" ({len(res.skipped)} skipped, {len(res.failed)} failed)."
+                )
+                status_var.set(msg)
+                self.status.set(msg)
+                if res.failed:
+                    messagebox.showwarning(
+                        "Some folders could not be moved",
+                        f"{len(res.failed)} folder(s) stayed on disk (in use or declined).",
+                        parent=win,
+                    )
+
+            def worker():
+                try:
+                    res = folder_cleanup.delete_folders(
+                        chosen_paths,
+                        include_cover_only=include_covers,
+                        on_progress=on_prog,
+                        cancel=cancel,
+                    )
+                except Exception as exc:
+                    win.after(0, on_done, None, exc)
+                    return
+                win.after(0, on_done, res, None)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        scan_btn.configure(command=_start_scan)
+        stop_btn.configure(command=cancel.set)
+        del_btn.configure(command=_start_delete)
+        root_entry.bind("<Return>", lambda _e: _start_scan())
+
+        def _on_close():
+            cancel.set()
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _on_close)
