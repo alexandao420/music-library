@@ -380,9 +380,8 @@ class SidePanel:
         m.add_command(label="Open playlist", command=lambda: self._open_playlist(name))
         m.add_command(label="Download playlist...", command=lambda: self.download_playlist(name))
         m.add_separator()
-        if name in self._pl_manual:
-            m.add_command(label="Rename...", command=lambda: self._pl_tab_action(self.rename_playlist))
-        else:
+        m.add_command(label="Rename...", command=lambda: self._pl_tab_action(self.rename_playlist))
+        if name not in self._pl_manual:
             m.add_command(label="Open in Spotify / YouTube",
                           command=lambda: (self._open_playlist(name), self.open_playlist_online()))
         m.add_command(label="Delete...", command=lambda: self._pl_tab_action(self.delete_playlist))

@@ -2,6 +2,7 @@
 and reordering a playlist or the queue."""
 import tkinter as tk
 
+from .. import playlist_ops
 from .common import _fmt
 
 
@@ -31,8 +32,8 @@ class DragDrop:
         """(allowed, why not). Rows can be dragged into a new order in a playlist you made, sorted by #,
         with nothing filtered out (otherwise the places between rows would be ambiguous)."""
         pl = self._playlist_arg()
-        if not pl or not self.lib.is_manual(pl):
-            return False, "Only playlists you made can be reordered"
+        if not pl:
+            return False, "Open a playlist to reorder"
         if self._sort != ("order", False):
             return False, "Sort by # to reorder"
         if (self.show.get() != "all" or self.search.get().strip() or self.owner.get() != "(all)"
@@ -135,7 +136,7 @@ class DragDrop:
             i = self.pl_list.nearest(pos[1])
             box = self.pl_list.bbox(i)
             if box and box[1] <= pos[1] <= box[1] + box[3]:
-                return ("playlist", self._pl_names[i]) if self._pl_names[i] in self._pl_manual else None
+                return ("playlist", self._pl_names[i])
             return None
         pos = self._over(self.tree, x_root, y_root)
         if pos is not None and self._drag and self._drag["src"] == "tree":
@@ -234,7 +235,7 @@ class DragDrop:
         elif kind == "reorder":
             self._move_rows([r["id"] for r in rows], arg)
         elif kind == "noreorder":
-            self.status.set(arg + " (playlist you made, sorted by #, nothing filtered)")
+            self.status.set(arg + " (open a playlist, sorted by #, nothing filtered)")
 
     def _move_rows(self, ids, before_id):
         pl = self._playlist_arg()
@@ -242,7 +243,7 @@ class DragDrop:
         if not ok:
             return self.status.set(why)
         top = self.tree.yview()[0]
-        if self.lib.move_in_playlist(pl, ids, before_id):
+        if playlist_ops.move_in_any_playlist(self.lib, pl, ids, before_id):
             self.refresh()
             self.tree.yview_moveto(top)
             self.status.set(f"Moved {len(ids)} song(s) in '{pl}'")

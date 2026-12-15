@@ -97,6 +97,36 @@ class TestSearchQuery(unittest.TestCase):
         self.assertFalse(parse_year_filter("<1980")("1985"))
 
 
+    def test_playlist_ops_edits_imported_playlist(self):
+        from musiclib import playlist_ops
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._make_library(Path(tmp))
+            try:
+                manual, imported = playlist_ops.editable_playlists(lib)
+                self.assertEqual(manual, ["Clássicos Rock"])
+                self.assertEqual(imported, ["MPB Favoritas"])
+
+                all_ids = [r["id"] for r in lib.tracks()]
+                added = playlist_ops.add_to_any_playlist(lib, "MPB Favoritas", all_ids)
+                self.assertEqual(added, 2)
+                order = lib.playlist_order("MPB Favoritas")
+                self.assertEqual(len(order), 3)
+
+                moved = playlist_ops.move_in_any_playlist(lib, "MPB Favoritas", [order[-1]], before_id=order[0])
+                self.assertTrue(moved)
+                self.assertEqual(lib.playlist_order("MPB Favoritas")[0], order[-1])
+
+                removed = playlist_ops.remove_from_any_playlist(lib, "MPB Favoritas", [order[-1]])
+                self.assertEqual(removed, 1)
+
+                playlist_ops.rename_any_playlist(lib, "MPB Favoritas", "MPB Editada")
+                self.assertIsNotNone(lib.playlist_id("MPB Editada"))
+                self.assertIsNone(lib.playlist_id("MPB Favoritas"))
+            finally:
+                lib.close()
+
+
     def test_match_filters_effectiveness_recovery_and_csv(self):
         from musiclib import tool_history
 

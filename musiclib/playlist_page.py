@@ -253,7 +253,7 @@ class PlaylistsPage:
 
     def rename_selected(self):
         """F2: rename the one highlighted playlist if it is yours."""
-        return self._on_one(self.app.rename_playlist, ("mine",))
+        return self._on_one(self.app.rename_playlist, ("mine", "imported"))
 
     def _on_one(self, action, kinds):
         sel = self.selected()
@@ -301,6 +301,7 @@ class PlaylistsPage:
                           command=lambda: app.open_playlist_online(name))
             m.add_command(label="Copy link", state="normal" if r["url"] else "disabled",
                           command=lambda: app.copy_playlist_link(name))
+            m.add_command(label="Rename...", accelerator="F2", command=lambda: self._after(app.rename_playlist, name))
             m.add_command(label="Delete...", accelerator="Del", command=lambda: self._after(app.delete_playlist, name))
         m.post(event.x_root, event.y_root)
 

@@ -3,7 +3,7 @@ has), updating imported ones from Spotify or YouTube, and smart playlists."""
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .. import files, menus, smart, sync
+from .. import files, menus, playlist_ops, smart, sync
 from .common import SMART, PRESETS, _fmt
 
 
@@ -16,10 +16,14 @@ class Playlists:
 
     def _add_menu(self, parent, rows):
         m = self._new_menu(parent)
-        names = self.lib.manual_playlists()
-        for n in names:
+        manual, imported = playlist_ops.editable_playlists(self.lib)
+        for n in manual:
             m.add_command(label=n, command=lambda n=n: self.add_to_playlist(n, rows))
-        if names:
+        if manual and imported:
+            m.add_separator()
+        for n in imported:
+            m.add_command(label=n, command=lambda n=n: self.add_to_playlist(n, rows))
+        if manual or imported:
             m.add_separator()
         m.add_command(label="New playlist...", command=lambda: self.new_playlist(rows))
         return m
@@ -30,9 +34,15 @@ class Playlists:
         rows = self._selected_rows()
         if not rows:
             return dm.add_command(label="(select songs first)", state="disabled")
-        for n in self.lib.manual_playlists():
+        manual, imported = playlist_ops.editable_playlists(self.lib)
+        for n in manual:
             dm.add_command(label=n, command=lambda n=n: self.add_to_playlist(n, rows))
-        dm.add_separator()
+        if manual and imported:
+            dm.add_separator()
+        for n in imported:
+            dm.add_command(label=n, command=lambda n=n: self.add_to_playlist(n, rows))
+        if manual or imported:
+            dm.add_separator()
         dm.add_command(label="New playlist...", command=lambda: self.new_playlist(rows))
 
     def _popup_add_menu(self):
@@ -56,7 +66,7 @@ class Playlists:
         m.add_separator()
         m.add_cascade(label="Add to playlist", menu=self._add_menu(m, rows))
         pl = self._playlist_arg()
-        if pl and self.lib.is_manual(pl):
+        if pl:
             m.add_command(label=f"Remove from '{pl}'", command=lambda: self.remove_from_playlist(rows))
             if self._reorder_state()[0]:
                 m.add_command(label="Move up one place", accelerator="Alt+Up", command=lambda: self._nudge(-1))
@@ -127,8 +137,8 @@ class Playlists:
     def _pl_tab_add_selected(self):
         sel = self._pl_tab_selected_all()
         name = sel[0] if len(sel) == 1 else None
-        if not name or name not in self._pl_manual:
-            return messagebox.showinfo("Add selected songs", "Highlight exactly one of your own playlists (white) in the list first.")
+        if not name:
+            return messagebox.showinfo("Add selected songs", "Highlight exactly one playlist in the list first.")
         rows = self._selected_rows()
         if not rows:
             return messagebox.showinfo("Add selected songs", "Select songs in the main list first (Ctrl/Shift for several).")
@@ -136,7 +146,7 @@ class Playlists:
 
     def add_to_playlist(self, name, rows):
         try:
-            n = self.lib.add_to_playlist(name, [r["id"] for r in rows])
+            n = playlist_ops.add_to_any_playlist(self.lib, name, [r["id"] for r in rows])
         except ValueError as exc:
             return messagebox.showerror("Add to playlist", str(exc))
         self.refresh_playlists()
@@ -146,10 +156,9 @@ class Playlists:
 
     def _my_playlist(self, action):
         pl = self._playlist_arg()
-        if pl and self.lib.is_manual(pl):
+        if pl:
             return pl
-        messagebox.showinfo(action, "Pick one of your own playlists in the Playlist box first.\n\nPlaylists imported "
-                            "from Spotify or YouTube mirror the online version, so they cannot be edited here.")
+        messagebox.showinfo(action, "Pick a playlist in the Playlist box first.")
         return None
 
     def remove_from_playlist(self, rows=None):
@@ -157,7 +166,7 @@ class Playlists:
         rows = rows if rows is not None else self._selected_rows()
         if not pl or not rows:
             return
-        n = self.lib.remove_from_playlist(pl, [r["id"] for r in rows])
+        n = playlist_ops.remove_from_any_playlist(self.lib, pl, [r["id"] for r in rows])
         self.refresh_playlists()
         self.refresh()
         self.status.set(f"Removed {n} song(s) from '{pl}' (they stay in your library)")
@@ -171,7 +180,7 @@ class Playlists:
         if not new or new == pl:
             return None
         try:
-            self.lib.rename_playlist(pl, new)
+            playlist_ops.rename_any_playlist(self.lib, pl, new)
         except ValueError as exc:
             return messagebox.showerror("Rename playlist", str(exc))
         was_open = self.playlist.get() == pl

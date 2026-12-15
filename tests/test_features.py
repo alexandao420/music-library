@@ -2333,8 +2333,10 @@ def test_playlists_page_table(tk_root, tmp_path):
     lib, ids = _page_library(tmp_path)
     done = []
 
+    from musiclib import playlist_ops
+
     def rename(name):
-        lib.rename_playlist(name, name + " 2")
+        playlist_ops.rename_any_playlist(lib, name, name + " 2")
         return name + " 2"
 
     def delete(name):
@@ -2385,14 +2387,14 @@ def test_playlists_page_table(tk_root, tmp_path):
     page.delete_selected()                                 # Del
     assert "list:Empty" not in tree.get_children()
     assert tree.selection() == ("list:Mix",)               # the next one takes its place, ready for the next key
-    page.rename_selected()                                 # imported: F2 does nothing
-    assert "list:Mix" in tree.get_children()
+    page.rename_selected()                                 # imported playlists can now be renamed too
+    assert tree.selection() == ("list:Mix 2",)
     tree.selection_set("smart:Broken")
     page.delete_selected()                                 # smart ones are deleted in their own window
     assert "smart:Broken" in tree.get_children()
-    tree.selection_set("list:Mix")
-    page.delete_selected()                                 # but Del deletes an imported one
-    assert "list:Mix" not in tree.get_children()
+    tree.selection_set("list:Mix 2")
+    page.delete_selected()                                 # Del deletes an imported one
+    assert "list:Mix 2" not in tree.get_children()
     page.new_playlist()
     assert tree.selection() == ("list:Fresh",)
 
