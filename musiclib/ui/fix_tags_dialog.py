@@ -20,8 +20,13 @@ class FixTagsDialog:
         self._pause = None
         self._busy = False
         self._mode = "idle"
+        self._in_background = False
 
         self.win = win = app._toplevel("Identify & fix tags and filenames", "1180x680")
+        try:
+            win.transient("")  # allow independent minimize and placing behind the main window
+        except tk.TclError:
+            pass
         win.minsize(920, 520)
         win.resizable(True, True)
         win.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -101,6 +106,7 @@ class FixTagsDialog:
 
         # Status & progress
         self.status_var = tk.StringVar(value="Click Analyze to scan tags and filenames. Nothing is changed until you click Apply.")
+        self.status_var.trace_add("write", lambda *_: self._sync_bg_status())
         ttk.Label(win, textvariable=self.status_var, style="Dim.TLabel", padding=(12, 0, 12, 6)).pack(fill="x")
 
         # Preview table
@@ -144,10 +150,61 @@ class FixTagsDialog:
 
         self.apply_btn = ttk.Button(bot, text="Apply Selected", style="Accent.TButton", command=self._start_apply, state="disabled")
         self.apply_btn.pack(side="right")
+        self.bg_btn = ttk.Button(bot, text="Run in background", style="Side.TButton", command=self.send_to_background)
+        self.bg_btn.pack(side="right", padx=(0, 8))
+
+    def _sync_bg_status(self):
+        if not self._in_background:
+            return
+        msg = self.status_var.get()
+        if msg:
+            prefix = "Tag Fixer (background): " if self._busy else "Tag Fixer: "
+            self.app.status.set(prefix + msg)
+        if hasattr(self.app, "_set_bg_fix_button"):
+            btn_label = "Show Tag Fixer (running)" if self._busy else "Show Tag Fixer (done)"
+            self.app._set_bg_fix_button(True, label=btn_label)
+
+    def send_to_background(self):
+        """Hide the dialog while keeping any active scan/auto-fix running in the background."""
+        self._in_background = True
+        self.win.withdraw()
+        self._sync_bg_status()
+        if not self._busy:
+            self.app.status.set("Tag Fixer minimized to background. Click 'Show Tag Fixer' to reopen.")
+            if hasattr(self.app, "_set_bg_fix_button"):
+                self.app._set_bg_fix_button(True, label="Show Tag Fixer")
+
+    def bring_to_front(self):
+        """Restore the dialog from background and focus it."""
+        self._in_background = False
+        if hasattr(self.app, "_set_bg_fix_button"):
+            self.app._set_bg_fix_button(False)
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_force()
 
     def _on_close(self):
+        if self._busy:
+            choice = messagebox.askyesnocancel(
+                "Identify & fix tags and filenames",
+                "A scan or auto-fix is still running.\n\n"
+                "Yes = Keep running in the background\n"
+                "No = Cancel and close\n"
+                "Cancel = Stay open",
+                parent=self.win,
+            )
+            if choice is None:
+                return
+            if choice is True:
+                self.send_to_background()
+                return
         if self._cancel is not None:
             self._cancel.set()
+        self._in_background = False
+        if hasattr(self.app, "_set_bg_fix_button"):
+            self.app._set_bg_fix_button(False)
+        if getattr(self.app, "_fix_tags_dialog", None) is self:
+            self.app._fix_tags_dialog = None
         self.win.destroy()
 
     def _refresh_pending_label(self):
