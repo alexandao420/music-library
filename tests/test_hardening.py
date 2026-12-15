@@ -110,12 +110,17 @@ class TestDbHardening(unittest.TestCase):
         self.assertEqual(row_after["title"], "Breathe")
         self.assertEqual(row_after["key"], track_key("Pink Floyd", "Breathe"))
 
+        conflict = self.lib.find_metadata_conflict(t1, {"artist": "Pink Floyd", "title": "Money"})
+        self.assertIsNotNone(conflict)
+        self.assertEqual(conflict["id"], t2)
+        self.assertIsNone(self.lib.find_metadata_conflict(t1, {"artist": "Pink Floyd", "title": "Echoes"}))
+
         # Collision with merge_on_conflict=True merges into existing track
         merged_id = self.lib.update_track_metadata(t1, artist="Pink Floyd", title="Money", merge_on_conflict=True)
         self.assertEqual(merged_id, t2)
         self.assertIsNone(self.lib.conn.execute("SELECT id FROM tracks WHERE id=?", (t1,)).fetchone())
         merged_row = self.lib.conn.execute("SELECT * FROM tracks WHERE id=?", (t2,)).fetchone()
-        self.assertEqual(merged_row["album"], "DSOTM")
+        self.assertEqual(merged_row["album"], "Dark Side")
 
 
 class TestLoggingHardening(unittest.TestCase):

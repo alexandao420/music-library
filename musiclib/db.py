@@ -484,6 +484,26 @@ class Library:
         order = "pt.position, pt.rowid" if playlist else "t.artist, t.title"
         return self.conn.execute(sql + " ORDER BY " + order, args).fetchall()
 
+    def find_metadata_conflict(self, track_id, fields=None, *, artist=None, title=None):
+        """Return the conflicting track row if updating artist/title would collide with another track."""
+        if isinstance(fields, dict):
+            if artist is None and "artist" in fields:
+                artist = fields["artist"]
+            if title is None and "title" in fields:
+                title = fields["title"]
+        row = self.conn.execute("SELECT artist, title FROM tracks WHERE id=?", (track_id,)).fetchone()
+        if row is None:
+            return None
+        new_artist = row["artist"] if artist is None else (artist or "").strip()
+        new_title = row["title"] if title is None else (title or "").strip()
+        if not new_title:
+            return None
+        new_key = track_key(new_artist, new_title)
+        return self.conn.execute(
+            "SELECT id, artist, title, local_path, spotify_url, youtube_url FROM tracks WHERE key=? AND id<>?",
+            (new_key, track_id),
+        ).fetchone()
+
     def update_track_metadata(
         self,
         track_id,
@@ -537,6 +557,14 @@ class Library:
                     f"another track (id={other_id}) already has the normalized key for '{new_artist} - {new_title}'"
                 )
             self.merge_tracks(other_id, track_id)
+            extra = {}
+            for name, val in (("album", album), ("year", year), ("genre", genre), ("track_number", track_number)):
+                if val is not None and str(val).strip() and name in cols:
+                    extra[name] = str(val).strip()
+            if extra:
+                sets = ", ".join(f"{c}=?" for c in extra)
+                with self.tx():
+                    self.conn.execute(f"UPDATE tracks SET {sets} WHERE id=?", (*extra.values(), other_id))
             return other_id
 
         updates = {"artist": new_artist, "title": new_title, "key": new_key}
