@@ -718,6 +718,8 @@ def sync_db_tags_from_files(
     lib,
     rows=None,
     *,
+    skip_ids=None,
+    on_checked=None,
     on_count=None,
     cancel=None,
     pause=None,
@@ -728,12 +730,14 @@ def sync_db_tags_from_files(
     if not target_cols:
         return {"checked": 0, "updated": 0, "cancelled": False}
 
+    skip = set(skip_ids) if skip_ids else set()
     pool = [_row_dict(r) for r in (rows if rows is not None else lib.tracks(local=True))]
-    todo = [
+    candidates = [
         r for r in pool
         if (r.get("local_path") or "").strip()
         and any(not str(r.get(c) or "").strip() for c in target_cols)
     ]
+    todo = [r for r in candidates if int(r["id"]) not in skip] if skip else candidates
     total = len(todo)
     checked = 0
     updated = 0
@@ -771,10 +775,13 @@ def sync_db_tags_from_files(
             updated += 1
             if len(batch_sql) >= 50:
                 _flush()
+        if on_checked is not None:
+            on_checked(int(row["id"]))
 
     _flush()
     return {
         "checked": checked,
         "updated": updated,
+        "skipped_history": len(candidates) - len(todo),
         "cancelled": bool(cancel is not None and cancel.is_set()),
     }

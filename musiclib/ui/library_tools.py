@@ -421,15 +421,56 @@ class LibraryTools:
     def sync_tags_from_files(self):
         from .. import tag_fixer
 
+        seen = tool_history.seen_ids(self.lib, "sync_db_tags")
+        use_skip = True
+        if seen:
+            # Check quickly if there are any unchecked tracks with empty metadata
+            target_cols = ("album", "year", "genre", "track_number")
+            cols = {r["name"] for r in self.lib.conn.execute("PRAGMA table_info(tracks)")}
+            active_cols = [c for c in target_cols if c in cols]
+            pending = 0
+            if active_cols:
+                cond = " OR ".join(f"COALESCE(TRIM({c}), '')=''" for c in active_cols)
+                for r in self.lib.conn.execute(f"SELECT id FROM tracks WHERE local_path IS NOT NULL AND ({cond})"):
+                    if int(r["id"]) not in seen:
+                        pending += 1
+            if pending == 0:
+                if not messagebox.askyesno(
+                    "Sync tags from files",
+                    f"All {len(seen)} track(s) with empty album/year/genre/track# were already checked from disk.\n\n"
+                    "Re-scan all of them anyway (use this if you edited files outside the app)?",
+                ):
+                    return
+                use_skip = False
+
         def work(lib, job):
-            res = tag_fixer.sync_db_tags_from_files(
-                lib,
-                on_count=job.count,
-                cancel=job.cancel,
-                pause=job.pause,
-            )
+            buf = []
+
+            def flush():
+                if buf:
+                    tool_history.mark_many(lib, "sync_db_tags", buf)
+                    buf.clear()
+
+            def on_checked(tid):
+                buf.append(tid)
+                if len(buf) >= 100:
+                    flush()
+
+            try:
+                res = tag_fixer.sync_db_tags_from_files(
+                    lib,
+                    skip_ids=seen if use_skip else None,
+                    on_checked=on_checked,
+                    on_count=job.count,
+                    cancel=job.cancel,
+                    pause=job.pause,
+                )
+            finally:
+                flush()
             prefix = "Cancelled. " if res.get("cancelled") else ""
-            return f"{prefix}Synced album/year/genre for {res['updated']} of {res['checked']} track(s) from files."
+            skipped = res.get("skipped_history", 0)
+            skip_note = f" ({skipped} already-checked skipped)" if skipped else ""
+            return f"{prefix}Synced album/year/genre for {res['updated']} of {res['checked']} track(s) from files{skip_note}."
 
         self.run_bg(
             "Syncing tags from files",
