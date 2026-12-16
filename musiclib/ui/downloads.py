@@ -4,6 +4,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import download as dl
 from .. import smart
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 
 
@@ -54,6 +55,7 @@ class Downloads:
             tv.column(f"extra{n}", width=width)
         dl_headings = [("artist", "Artist"), ("title", "Title")] + [(f"extra{n}", h) for n, (h, _, _) in enumerate(extra)]
         enable_tree_sorting(tv, dl_headings)
+        table_copy.enable_table_copy(tv, status_var=self.status, menu_factory=self._new_menu, bind_right_click=True)
         sb = ttk.Scrollbar(body, orient="vertical", command=tv.yview)
         tv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")

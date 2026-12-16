@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .normalize import fold, has_words, search_words
+from .ui import table_copy
 from .ui.tree_sort import enable_tree_sorting
 from .playlist_page import fmt_length
 
@@ -288,11 +289,13 @@ class CatalogPage:
         self.tree.bind("<Double-1>", lambda e: self.play_group())
         self.tree.bind("<Return>", lambda e: self.play_group())
         self.tree.bind("<Button-3>", self._left_menu)
+        table_copy.enable_table_copy(self.tree, status_var=self.app.status, include_tree_col=(self.mode == "artists"))
 
         self.tracks_tree.bind("<Double-1>", lambda e: self.play_selected_track())
         self.tracks_tree.bind("<Return>", lambda e: self.play_selected_track())
         self.tracks_tree.bind("<<TreeviewSelect>>", lambda e: self._on_track_select())
         self.tracks_tree.bind("<Button-3>", self._right_menu)
+        table_copy.enable_table_copy(self.tracks_tree, status_var=self.app.status)
 
         self.restyle()
 
@@ -483,6 +486,8 @@ class CatalogPage:
                 )
         if hasattr(self.app, "organize_files"):
             m.add_command(label="Organize files into folders...", command=lambda: self.app.organize_files(rows=rows))
+        m.add_separator()
+        table_copy.add_copy_menu_items(m, self.tree, event.x, event.y, status_var=self.app.status, include_tree_col=(self.mode == "artists"))
         m.post(event.x_root, event.y_root)
 
     def _right_menu(self, event):
@@ -511,6 +516,8 @@ class CatalogPage:
                 )
         if hasattr(self.app, "organize_files"):
             m.add_command(label="Organize files into folders...", command=lambda: self.app.organize_files(rows=rows))
+        m.add_separator()
+        table_copy.add_copy_menu_items(m, self.tracks_tree, event.x, event.y, status_var=self.app.status)
         m.post(event.x_root, event.y_root)
 
     def _edit_tags(self, rows):

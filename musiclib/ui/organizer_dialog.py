@@ -5,6 +5,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .. import backup, organizer
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 from .common import _fmt
 
@@ -110,6 +111,7 @@ def open_organizer_dialog(app, rows=None):
     tree.heading("src", text="Current path")
     tree.heading("dst", text="New path")
     enable_tree_sorting(tree, (("song", "Song"), ("src", "Current path"), ("dst", "New path")))
+    table_copy.enable_table_copy(tree, status_var=app.status, menu_factory=app._new_menu, bind_right_click=True)
     tree.column("song", width=230, anchor="w")
     tree.column("src", width=340, anchor="w")
     tree.column("dst", width=340, anchor="w")

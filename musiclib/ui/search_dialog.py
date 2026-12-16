@@ -5,6 +5,7 @@ from tkinter import messagebox, ttk
 from .. import theme
 from ..catalog_page import fmt_length
 from ..search_query import list_facets, search_library
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 
 
@@ -202,6 +203,7 @@ class SearchDialog(tk.Toplevel):
         tv.tag_configure("odd", background=self.app.p["stripe"])
         tv.bind("<Double-1>", lambda e: self._open_selected())
         tv.bind("<Return>", lambda e: self._open_selected())
+        table_copy.enable_table_copy(tv, status_var=self.app.status, menu_factory=self.app._new_menu, bind_right_click=True)
         return tv
 
     def _load_facets(self):

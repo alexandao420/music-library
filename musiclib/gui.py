@@ -25,6 +25,7 @@ from .ui.sharing import Sharing
 from .ui.tasks import Tasks
 from .ui.library_tools import LibraryTools
 from .ui.downloads import Downloads
+from .ui import table_copy
 from .ui.song_table import SongTable
 
 
@@ -225,6 +226,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self.tree.bind("<Return>", lambda e: self.play_selected())
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
         self.tree.bind("<Button-3>", self._tree_menu)
+        table_copy.enable_table_copy(self.tree, status_var=self.status)
         self._tree_tags()
         self.pl_page = playlist_page.PlaylistsPage(self, row, main)
         self.artists_page = catalog_page.CatalogPage(self, row, main, mode="artists")

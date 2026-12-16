@@ -13,6 +13,7 @@ from .. import backup
 from .. import dedupe as dd
 from .. import files, importers, stats, tag_lookup, tags, tool_history
 from .common import FILE_CHECK_EVERY, _fmt, _import_summary
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 
 
@@ -668,6 +669,7 @@ class LibraryTools:
         mid.pack(fill="both", expand=True)
         cols = ("sel", "track", "reason", "size", "path")
         tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
+        table_copy.enable_table_copy(tree, status_var=self.status, menu_factory=self._new_menu, bind_right_click=True)
         inv_specs = (
             ("sel", "Del", 44, "center"),
             ("track", "Artist - Title", 240, "w"),
@@ -914,6 +916,7 @@ class LibraryTools:
         mid.pack(fill="both", expand=True)
         cols = ("sel", "kind", "covers", "size", "path")
         tree = ttk.Treeview(mid, columns=cols, show="headings", selectmode="browse")
+        table_copy.enable_table_copy(tree, status_var=self.status, menu_factory=self._new_menu, bind_right_click=True)
         specs = (
             ("sel", "Del", 44, "center"),
             ("kind", "Type", 110, "w"),

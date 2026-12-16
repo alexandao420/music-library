@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .. import files, menus, playlist_ops, smart, sync
+from . import table_copy
 from .common import SMART, PRESETS, _fmt
 
 

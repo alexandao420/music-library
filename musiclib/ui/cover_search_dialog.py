@@ -8,6 +8,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 from ..db import Library
 from ..services import cover_search
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 
 
@@ -90,6 +91,7 @@ def open_cover_search_dialog(app, row):
         tree.heading(cid, text=title, anchor=anchor)
         tree.column(cid, width=width, anchor=anchor, stretch=(cid in ("title", "album", "path")))
     enable_tree_sorting(tree, [(cid, title) for cid, title, _w, _a in specs], numeric_cols=("year",))
+    table_copy.enable_table_copy(tree, status_var=app.status, menu_factory=app._new_menu, bind_right_click=True)
     ysb = ttk.Scrollbar(mid, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=ysb.set)
     tree.pack(side="left", fill="both", expand=True)

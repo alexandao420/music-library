@@ -5,6 +5,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .. import fingerprint, tag_fixer, theme, tool_history
 from ..services import fix_scope, folder_cleanup
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 from ..db import Library
 
@@ -189,6 +190,7 @@ class FixTagsDialog:
         ysb.pack(side="left", fill="y")
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<space>", self._on_space)
+        table_copy.enable_table_copy(self.tree, status_var=self.app.status, menu_factory=self.app._new_menu, bind_right_click=True)
 
         # Bottom controls
         bot = ttk.Frame(win, padding=(12, 10))

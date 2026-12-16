@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .. import theme, tool_history
+from . import table_copy
 from .tree_sort import enable_tree_sorting
 
 
@@ -102,6 +103,7 @@ class MatchReportDialog(tk.Toplevel):
             self.tree.heading(cid, text=title, anchor=anchor)
             self.tree.column(cid, width=width, anchor=anchor, stretch=stretch)
         enable_tree_sorting(self.tree, [(c[0], c[1]) for c in specs], numeric_cols=("attempts",))
+        table_copy.enable_table_copy(self.tree, status_var=self.app.status, menu_factory=self.app._new_menu, bind_right_click=True)
 
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)

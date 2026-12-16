@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import smart
+from .ui import table_copy
 from .normalize import fold, has_words, search_words
 
 # (column, heading, width, anchor)
@@ -168,6 +169,7 @@ class PlaylistsPage:
         tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
         tree.bind("<Delete>", lambda e: self.delete_selected())
         tree.bind("<F2>", lambda e: self.rename_selected())
+        table_copy.enable_table_copy(tree, status_var=self.app.status)
         self.restyle()
 
     # ---- showing ----
@@ -303,6 +305,8 @@ class PlaylistsPage:
                           command=lambda: app.copy_playlist_link(name))
             m.add_command(label="Rename...", accelerator="F2", command=lambda: self._after(app.rename_playlist, name))
             m.add_command(label="Delete...", accelerator="Del", command=lambda: self._after(app.delete_playlist, name))
+        m.add_separator()
+        table_copy.add_copy_menu_items(m, self.tree, event.x, event.y, status_var=app.status)
         m.post(event.x_root, event.y_root)
 
     def _after(self, action, name):
