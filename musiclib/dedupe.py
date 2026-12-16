@@ -1,4 +1,5 @@
 import re
+import time
 from collections import defaultdict
 
 from rapidfuzz import fuzz
@@ -34,7 +35,7 @@ def _duration_verdict(a, b):
     return None
 
 
-def find_duplicates(lib, threshold=95):
+def find_duplicates(lib, threshold=95, *, on_progress=None, cancel=None, pause=None):
     """Near-duplicate groups (same song, different spelling). Exact key duplicates cannot exist
     because the key is unique, so this finds fuzzy ones. Returns list of lists of track rows."""
     rows = lib.conn.execute("SELECT * FROM tracks").fetchall()
@@ -50,20 +51,50 @@ def find_duplicates(lib, threshold=95):
             x = parent[x]
         return x
 
-    for block in blocks.values():
-        if len(block) < 2:
-            continue
+    multi_blocks = [b for b in blocks.values() if len(b) >= 2]
+    total_blocks = len(multi_blocks)
+    for b_idx, block in enumerate(multi_blocks, 1):
+        if cancel is not None and cancel.is_set():
+            break
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                break
+            time.sleep(0.05)
+
+        n = len(block)
         names = [(norm(r["artist"]) + " " + norm(r["title"])).strip() for r in block]
-        for i in range(len(block)):
-            for j in range(i + 1, len(block)):
-                if _digits(names[i]) != _digits(names[j]):
+        digits = [tuple(_digits(name)) for name in names]
+        lengths = [len(name) for name in names]
+        ids = [r["id"] for r in block]
+        durs = [r["duration"] for r in block]
+
+        for i in range(n):
+            if cancel is not None and cancel.is_set():
+                break
+            ni = names[i]
+            di = digits[i]
+            li = lengths[i]
+            idi = ids[i]
+            duri = durs[i]
+            for j in range(i + 1, n):
+                if di != digits[j]:
                     continue
-                verdict = _duration_verdict(block[i]["duration"], block[j]["duration"])
+                idj = ids[j]
+                if find(idi) == find(idj):
+                    continue
+                verdict = _duration_verdict(duri, durs[j])
                 if verdict == "different":
                     continue  # lengths disagree: another version/recording, not the same file
                 limit = max(threshold - DURATION_BONUS, 80) if verdict == "same" else threshold
-                if fuzz.token_sort_ratio(names[i], names[j]) >= limit:
-                    parent[find(block[i]["id"])] = find(block[j]["id"])
+                lj = lengths[j]
+                if li + lj and (200 * (li if li < lj else lj)) < limit * (li + lj):
+                    continue  # mathematical upper bound on token_sort_ratio cannot reach `limit`
+                if fuzz.token_sort_ratio(ni, names[j], score_cutoff=limit) >= limit:
+                    parent[find(idi)] = find(idj)
+
+        if on_progress is not None and (b_idx % 25 == 0 or b_idx == total_blocks):
+            on_progress(b_idx, total_blocks)
+
     groups = defaultdict(list)
     by_id = {r["id"]: r for r in rows}
     for tid in list(parent):

@@ -165,10 +165,30 @@ class LibraryTools:
             self.status.set(f"Relinked {n} track(s).")
 
     def dedupe(self):
-        groups = dd.find_duplicates(self.lib)
-        if not groups:
-            return messagebox.showinfo("Duplicates", "No near-duplicates found.")
-        self._dedupe_dialog(groups, "by name")
+        result = {"groups": [], "cancelled": False}
+
+        def work(lib, job):
+            result["groups"] = dd.find_duplicates(
+                lib,
+                on_progress=job.count,
+                cancel=job.cancel,
+                pause=job.pause,
+            )
+            result["cancelled"] = job.cancel.is_set()
+            return len(result["groups"])
+
+        def done(_n):
+            if result["cancelled"]:
+                self.status.set("Duplicate search cancelled.")
+                if not result["groups"]:
+                    return
+            groups = result["groups"]
+            if not groups:
+                messagebox.showinfo("Duplicates", "No near-duplicates found.")
+                return
+            self._dedupe_dialog(groups, "by name")
+
+        self.run_bg("Finding duplicate names", work, on_done=done, cancellable=True)
 
     def dedupe_audio(self):
         from .. import fingerprint
