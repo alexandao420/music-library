@@ -40,8 +40,8 @@ PRESETS = (
 _PIXEL_PRESETS = frozenset({"Plasma Spiral", "Aurora Waves", "Kaleidoscope", "Neon Matrix"})
 _CYCLE_INTERVALS = ("10s", "15s", "20s", "30s", "45s", "60s")
 _TRANSITION_SECS = 1.8
-_GRID_W = 192 if _HAS_NUMPY else 144
-_GRID_H = 144 if _HAS_NUMPY else 108
+_GRID_W = 256 if _HAS_NUMPY else 144
+_GRID_H = 192 if _HAS_NUMPY else 108
 _BG_RGB = (5, 6, 10)
 _SIN_LUT = [math.sin(2.0 * math.pi * i / 256.0) for i in range(256)]
 _NUM_STARS = 110
@@ -77,7 +77,7 @@ def _parse_interval(label: str) -> float:
 
 
 class _VisualizerCanvas(tk.Canvas):
-    """Reusable full-size reactive canvas supporting NumPy/Pillow pixel presets, pooled vector presets & crossfades."""
+    """Reusable full-size reactive canvas with MilkDrop feedback shaders, crisp Winamp overlays & crossfades."""
 
     def __init__(self, master, app, get_preset, on_toggle_fs=None, get_auto_cycle=None, on_auto_next=None):
         super().__init__(master, bg="#05060a", highlightthickness=0, borderwidth=0, cursor="hand2")
@@ -93,8 +93,10 @@ class _VisualizerCanvas(tk.Canvas):
         self._mid = 0.0
         self._treble = 0.0
         self._prev_bass = 0.0
+        self._beat = 0.0
         self._photo = None
         self._img_id = None
+        self._fb = None
 
         # Harmonic transition & auto-cycle state
         self._cur_preset = get_preset()
@@ -110,6 +112,7 @@ class _VisualizerCanvas(tk.Canvas):
             self._ny = (y_idx - _GRID_H * 0.5) / (_GRID_H * 0.5)
             self._nr = np.hypot(self._nx, self._ny)
             self._na = np.arctan2(self._ny, self._nx)
+            self._fb = np.zeros((_GRID_H, _GRID_W, 3), dtype=np.float32)
         else:
             cx, cy = _GRID_W * 0.5, _GRID_H * 0.5
             polar = []
@@ -123,7 +126,7 @@ class _VisualizerCanvas(tk.Canvas):
             self._polar = polar
             self._norm_xy = norm_xy
 
-        # Reusable object pools for fixed-count vector presets (zero delete/create per frame)
+        # Reusable object pools for fixed-count vector presets & Winamp overlay
         self._star_ring_id = self.create_oval(0, 0, 0, 0, width=2, state="hidden", tags="pooled")
         self._star_ids = [
             self.create_oval(0, 0, 0, 0, outline="", state="hidden", tags="pooled") for _ in range(_NUM_STARS)
@@ -133,6 +136,12 @@ class _VisualizerCanvas(tk.Canvas):
         self._spec_top_ids: list[int] = []
         self._spec_bot_ids: list[int] = []
         self._spec_wave_id = self.create_line(0, 0, 0, 0, width=2, smooth=True, state="hidden", tags="pooled")
+        self._overlay_halo_id = self.create_oval(0, 0, 0, 0, width=2, state="hidden", tags="overlay")
+        self._overlay_wave_id = self.create_line(0, 0, 0, 0, width=2, smooth=True, state="hidden", tags="overlay")
+        self._overlay_glow_id = self.create_line(0, 0, 0, 0, width=5, smooth=True, state="hidden", tags="overlay")
+        self._idle_text_id = self.create_text(
+            0, 0, text="", fill="#9ca3af", font=("Segoe UI", 12, "bold"), state="hidden", tags="idle"
+        )
 
         # Starfield particles: [x, y, z, color_idx]
         rng = random.Random(42)
@@ -172,6 +181,8 @@ class _VisualizerCanvas(tk.Canvas):
 
     def _hide_pooled(self):
         self.itemconfigure("pooled", state="hidden")
+        self.itemconfigure("overlay", state="hidden")
+        self.itemconfigure("idle", state="hidden")
 
     def _audio_metrics(self):
         playing = self.app.player.current is not None and not self.app.player.paused
@@ -187,17 +198,18 @@ class _VisualizerCanvas(tk.Canvas):
         mid = sum(bands[4:10]) / 6.0
         treble = sum(bands[10:]) / max(1, len(bands) - 10)
         self._prev_bass = self._bass
-        # Smooth attack/decay calibrated for ~60 FPS
-        self._bass = bass if bass > self._bass else self._bass * 0.88 + bass * 0.12
-        self._mid = mid if mid > self._mid else self._mid * 0.90 + mid * 0.10
-        self._treble = treble if treble > self._treble else self._treble * 0.88 + treble * 0.12
+        self._bass = bass if bass > self._bass else self._bass * 0.86 + bass * 0.14
+        self._mid = mid if mid > self._mid else self._mid * 0.88 + mid * 0.12
+        self._treble = treble if treble > self._treble else self._treble * 0.86 + treble * 0.14
+        kick = max(0.0, min(1.0, (bass - self._prev_bass) * 5.2)) if playing else 0.0
+        self._beat = max(kick, self._beat * 0.82)
         return playing, bands, wave_pts
 
     def _update_transition(self, dt: float, playing: bool):
         auto_on, interval = self._get_auto_cycle()
-        if auto_on and self._on_auto_next is not None:
+        if playing and auto_on and self._on_auto_next is not None:
             self._cycle_elapsed += dt
-            beat_ready = (self._bass - self._prev_bass) > 0.08 or not playing
+            beat_ready = (self._bass - self._prev_bass) > 0.08
             if self._cycle_elapsed >= interval or (self._cycle_elapsed >= interval * 0.88 and beat_ready):
                 self._cycle_elapsed = 0.0
                 self._on_auto_next()
@@ -222,15 +234,20 @@ class _VisualizerCanvas(tk.Canvas):
         self._last_tick_t = now
 
         playing, bands, wave_pts = self._audio_metrics()
-        # Scale phase progression by dt so motion speed stays consistent regardless of FPS
+        w = max(120, self.winfo_width())
+        h = max(90, self.winfo_height())
+
+        if not playing:
+            self._render_idle(w, h)
+            self._schedule()
+            return
+
+        # Advance phase strictly in proportion to audio energy while music is playing
         fps_scale = dt * 24.0
-        speed = (0.05 + (self._bass * 0.14 if playing else 0.015)) * fps_scale
+        speed = (0.035 + self._bass * 0.15 + self._beat * 0.09) * fps_scale
         self._phase += speed
 
         self._update_transition(dt, playing)
-
-        w = max(120, self.winfo_width())
-        h = max(90, self.winfo_height())
 
         alpha = _smoothstep(self._blend)
         prev = self._prev_preset
@@ -243,11 +260,26 @@ class _VisualizerCanvas(tk.Canvas):
 
         self._schedule()
 
+    def _render_idle(self, w: int, h: int):
+        """Hold/dim cleanly when stopped or paused instead of animating without music."""
+        self.delete("vector")
+        self._hide_pooled()
+        paused = self.app.player.current is not None and self.app.player.paused
+        if not paused:
+            self._clear_pixel_layer()
+            if self._fb is not None:
+                self._fb.fill(0.0)
+        msg = "Paused — press Play to resume" if paused else "Nothing playing — play a track to start the visualizer"
+        self.coords(self._idle_text_id, w * 0.5, h * 0.5)
+        self.itemconfigure(self._idle_text_id, text=msg, state="normal")
+        self.tag_raise(self._idle_text_id)
+
     def _render_single(self, preset: str, alpha: float, w: int, h: int, bands, wave_pts, playing: bool):
         self.delete("vector")
         self._hide_pooled()
         if preset in _PIXEL_PRESETS:
             if self._draw_pixel_presets(preset, None, alpha, w, h, bands, playing):
+                self._draw_winamp_overlay(w, h, bands, wave_pts, alpha)
                 return
         self._clear_pixel_layer()
         self._draw_vector_preset(preset, alpha, w, h, bands, wave_pts, playing, use_pool=True)
@@ -259,6 +291,7 @@ class _VisualizerCanvas(tk.Canvas):
             self.delete("vector")
             self._hide_pooled()
             if self._draw_pixel_presets(prev, cur, alpha, w, h, bands, playing):
+                self._draw_winamp_overlay(w, h, bands, wave_pts, 1.0)
                 return
         if prev_px or cur_px:
             px_name = cur if cur_px else prev
@@ -275,7 +308,6 @@ class _VisualizerCanvas(tk.Canvas):
         self.delete("vector")
         self._hide_pooled()
         self._clear_pixel_layer()
-        # Use pooled items for the primary layer and dynamic items only during the 1.8s crossfade
         self._draw_vector_preset(prev, 1.0 - alpha, w, h, bands, wave_pts, playing, use_pool=False)
         self._draw_vector_preset(cur, alpha, w, h, bands, wave_pts, playing, use_pool=True)
 
@@ -285,58 +317,100 @@ class _VisualizerCanvas(tk.Canvas):
             self._img_id = None
             self._photo = None
 
+    def _draw_winamp_overlay(self, w: int, h: int, bands: list[float], wave_pts: list[float], alpha: float):
+        """Crisp native-resolution Winamp oscilloscope & beat halo layered over MilkDrop shaders."""
+        cx, cy = w * 0.5, h * 0.5
+        halo_r = min(w, h) * (0.15 + self._bass * 0.16 + self._beat * 0.08)
+        halo_col = _fade_hex("#60a5fa" if self._beat < 0.45 else "#f472b6", alpha * (0.45 + self._bass * 0.5))
+        self.coords(self._overlay_halo_id, cx - halo_r, cy - halo_r, cx + halo_r, cy + halo_r)
+        self.itemconfigure(self._overlay_halo_id, outline=halo_col, width=2 + int(self._beat * 2), state="normal")
+        self.tag_raise(self._overlay_halo_id)
+
+        pad = max(24, w * 0.08)
+        usable_w = max(80.0, w - pad * 2)
+        amp = h * (0.14 + self._mid * 0.16 + self._beat * 0.06)
+        coords = []
+        n = max(1, len(wave_pts) - 1)
+        for i, v in enumerate(wave_pts):
+            x = pad + usable_w * (i / n)
+            y = cy - v * amp
+            coords.extend((x, y))
+        if len(coords) >= 4:
+            glow_col = _fade_hex("#38bdf8", alpha * 0.42)
+            core_col = _fade_hex("#f8fafc", alpha * 0.92)
+            self.coords(self._overlay_glow_id, *coords)
+            self.itemconfigure(self._overlay_glow_id, fill=glow_col, state="normal")
+            self.coords(self._overlay_wave_id, *coords)
+            self.itemconfigure(self._overlay_wave_id, fill=core_col, state="normal")
+            self.tag_raise(self._overlay_glow_id)
+            self.tag_raise(self._overlay_wave_id)
+
     def _render_pixel_array_np(self, preset: str, bands: list[float]):
-        """Vectorized NumPy shader computation (< 0.5 ms per frame)."""
+        """Vectorized NumPy MilkDrop-style shader computation."""
         ph = self._phase
         bass = self._bass
         mid = self._mid
         treble = self._treble
+        beat = self._beat
         r, a = self._nr, self._na
-        out = np.empty((_GRID_H, _GRID_W, 3), dtype=np.uint8)
+        out = np.empty((_GRID_H, _GRID_W, 3), dtype=np.float32)
 
         if preset == "Plasma Spiral":
-            twist = 4.2 + bass * 3.8
-            zoom = 6.5 + mid * 3.0
-            v1 = np.sin(r * zoom - ph * 1.9 + a * 3.0 + np.sin(r * 3.0 + ph))
-            v2 = np.sin(a * 2.0 + r * twist - ph * 1.3)
-            v3 = np.sin((v1 + v2) * 1.4 + ph * 0.8 + treble * 2.5)
-            fade = np.clip(1.0 - r * 0.25, 0.2, 1.0)
+            twist = 4.2 + bass * 4.5 + beat * 1.5
+            zoom = 6.5 + mid * 3.5
+            v1 = np.sin(r * zoom - ph * 2.1 + a * 3.0 + np.sin(r * 3.0 + ph))
+            v2 = np.sin(a * 2.0 + r * twist - ph * 1.4)
+            v3 = np.sin((v1 + v2) * 1.4 + ph * 0.9 + treble * 3.0)
+            fade = np.clip((1.05 + beat * 0.25) - r * 0.28, 0.15, 1.0)
             out[..., 0] = np.clip((128.0 + 127.0 * v1) * fade, 0, 255)
             out[..., 1] = np.clip((128.0 + 127.0 * v2) * fade, 0, 255)
             out[..., 2] = np.clip((128.0 + 127.0 * v3) * fade, 0, 255)
         elif preset == "Aurora Waves":
             dx, dy = self._nx, self._ny
-            sway = 1.6 + mid * 2.2
-            shimmer = 4.0 + treble * 4.5
+            sway = 1.6 + mid * 2.4
+            shimmer = 4.0 + treble * 5.0
             b_arr = np.asarray(bands, dtype=np.float32)
             b_idx = np.clip(((dx * 0.5 + 0.5) * len(bands)).astype(np.int32), 0, len(bands) - 1)
             bval = b_arr[b_idx]
-            wave_y = np.sin(dx * 3.2 + ph * 1.1) * 0.38 + np.sin(dx * 6.5 - ph * 0.7) * 0.16
-            glow = np.maximum(0.0, 1.0 - np.abs(dy - wave_y) * (2.6 - bass * 0.9))
-            curtain = 0.5 + 0.5 * np.sin(dx * sway * 4.0 + dy * shimmer - ph * 1.8)
-            intensity = glow * (0.45 + 0.55 * curtain + bval * 0.55)
-            out[..., 0] = np.clip(intensity * (45.0 + treble * 150.0), 0, 255)
-            out[..., 1] = np.clip(intensity * (210.0 + bass * 45.0), 0, 255)
-            out[..., 2] = np.clip(intensity * (150.0 + mid * 105.0) + glow * 45.0, 0, 255)
+            wave_y = np.sin(dx * 3.2 + ph * 1.2) * (0.34 + bass * 0.15) + np.sin(dx * 6.5 - ph * 0.8) * 0.16
+            glow = np.maximum(0.0, 1.0 - np.abs(dy - wave_y) * (2.5 - bass * 0.9 - beat * 0.4))
+            curtain = 0.5 + 0.5 * np.sin(dx * sway * 4.0 + dy * shimmer - ph * 1.9)
+            intensity = glow * (0.40 + 0.55 * curtain + bval * 0.65)
+            out[..., 0] = np.clip(intensity * (45.0 + treble * 170.0), 0, 255)
+            out[..., 1] = np.clip(intensity * (205.0 + bass * 50.0), 0, 255)
+            out[..., 2] = np.clip(intensity * (150.0 + mid * 105.0) + glow * 55.0, 0, 255)
         elif preset == "Neon Matrix":
-            scale = 7.0 + bass * 4.5
-            grid = np.abs(np.sin((r * scale) - ph * 2.4)) * np.abs(np.sin(a * 6.0 + ph * 0.9))
-            pulse = 0.5 + 0.5 * np.sin(r * 12.0 - ph * 3.2 + treble * 3.0)
-            edge = np.clip(1.0 - r * 0.30, 0.12, 1.0)
+            scale = 7.0 + bass * 5.0 + beat * 2.0
+            grid = np.abs(np.sin((r * scale) - ph * 2.5)) * np.abs(np.sin(a * 6.0 + ph * 0.9))
+            pulse = 0.5 + 0.5 * np.sin(r * 12.0 - ph * 3.4 + treble * 3.2)
+            edge = np.clip((1.0 + beat * 0.2) - r * 0.32, 0.12, 1.0)
             out[..., 0] = np.clip((30.0 + 225.0 * grid * pulse) * edge, 0, 255)
             out[..., 1] = np.clip((20.0 + 200.0 * (1.0 - grid) * (0.4 + mid)) * edge, 0, 255)
             out[..., 2] = np.clip((80.0 + 175.0 * pulse) * edge, 0, 255)
         else:
             ka = np.abs(((a * 6.0 / math.pi) % 2.0) - 1.0) * math.pi
-            v1 = np.sin(r * (8.0 + bass * 5.0) - ph * 2.0 + np.sin(ka * 3.0 + ph))
-            v2 = np.sin(ka * (4.0 + mid * 2.0) + r * 5.0 + ph * 1.4)
-            v3 = np.sin((r - treble) * 10.0 - ph * 2.5 + ka)
-            vign = np.clip(1.0 - r * 0.35, 0.15, 1.0)
+            v1 = np.sin(r * (8.0 + bass * 5.5 + beat * 2.0) - ph * 2.1 + np.sin(ka * 3.0 + ph))
+            v2 = np.sin(ka * (4.0 + mid * 2.2) + r * 5.0 + ph * 1.4)
+            v3 = np.sin((r - treble) * 10.0 - ph * 2.6 + ka)
+            vign = np.clip((1.0 + beat * 0.2) - r * 0.34, 0.15, 1.0)
             out[..., 0] = np.clip((128.0 + 127.0 * v1) * vign, 0, 255)
             out[..., 1] = np.clip((128.0 + 127.0 * v3) * vign, 0, 255)
             out[..., 2] = np.clip((128.0 + 127.0 * v2) * vign, 0, 255)
 
         return out
+
+    def _apply_milkdrop_feedback(self, live_rgb):
+        """Zoom/warp previous frame slightly outward on bass/beats and blend for silky MilkDrop motion trails."""
+        if self._fb is None:
+            return live_rgb.astype(np.uint8)
+        zoom = 0.965 - min(0.035, self._bass * 0.025 + self._beat * 0.02)
+        ys = np.clip(((self._ny * zoom + 1.0) * 0.5 * (_GRID_H - 1)).astype(np.int32), 0, _GRID_H - 1)
+        xs = np.clip(((self._nx * zoom + 1.0) * 0.5 * (_GRID_W - 1)).astype(np.int32), 0, _GRID_W - 1)
+        warped = self._fb[ys, xs]
+        decay = 0.68 + min(0.18, self._bass * 0.15)
+        blended = warped * decay + live_rgb * (1.0 - decay * 0.65)
+        np.clip(blended, 0.0, 255.0, out=self._fb)
+        return self._fb.astype(np.uint8)
 
     def _render_pixel_buffer_scalar(self, preset: str, bands: list[float]) -> bytearray:
         """Pure-Python fallback when NumPy is unavailable."""
@@ -405,20 +479,22 @@ class _VisualizerCanvas(tk.Canvas):
         if not _HAS_PIL:
             return False
 
-        resample = Image.Resampling.BOX if max(w, h) >= 1000 else Image.Resampling.BILINEAR
+        # Always use BILINEAR (never BOX) when upscaling so edges stay smooth instead of blocky
+        resample = getattr(Image, "Resampling", Image).BILINEAR
 
         if _HAS_NUMPY:
             arr_a = self._render_pixel_array_np(preset_a, bands)
             if preset_b is not None:
                 arr_b = self._render_pixel_array_np(preset_b, bands)
                 a_clamped = max(0.0, min(1.0, alpha))
-                arr = (arr_a * (1.0 - a_clamped) + arr_b * a_clamped).astype(np.uint8)
+                live = arr_a * (1.0 - a_clamped) + arr_b * a_clamped
             elif alpha < 0.995:
                 a_clamped = max(0.0, min(1.0, alpha))
                 bg = np.array(_BG_RGB, dtype=np.float32)
-                arr = (bg * (1.0 - a_clamped) + arr_a * a_clamped).astype(np.uint8)
+                live = bg * (1.0 - a_clamped) + arr_a * a_clamped
             else:
-                arr = arr_a
+                live = arr_a
+            arr = self._apply_milkdrop_feedback(live)
             img = Image.fromarray(arr, mode="RGB").resize((w, h), resample)
         else:
             buf_a = self._render_pixel_buffer_scalar(preset_a, bands)
@@ -458,9 +534,9 @@ class _VisualizerCanvas(tk.Canvas):
 
     def _draw_starfield(self, w: int, h: int, playing: bool, alpha: float = 1.0, *, use_pool: bool = True):
         cx, cy = w * 0.5, h * 0.5
-        speed = 0.01 + (self._bass * 0.035 if playing else 0.003)
+        speed = 0.008 + (self._bass * 0.030 + self._beat * 0.025 if playing else 0.0)
         colors = tuple(_fade_hex(c, alpha) for c in ("#38bdf8", "#4ade80", "#f472b6"))
-        ring_r = min(w, h) * (0.14 + self._bass * 0.16)
+        ring_r = min(w, h) * (0.14 + self._bass * 0.16 + self._beat * 0.06)
         ring_col = _fade_hex("#338ced", alpha)
 
         if use_pool:
@@ -480,7 +556,7 @@ class _VisualizerCanvas(tk.Canvas):
             px = cx + (st[0] / st[2]) * (w * 0.48)
             py = cy + (st[1] / st[2]) * (h * 0.48)
             if 0 <= px <= w and 0 <= py <= h:
-                sz = max(1.5, (1.0 - st[2]) * (4.0 + self._treble * 4.0))
+                sz = max(1.5, (1.0 - st[2]) * (4.0 + self._treble * 4.5))
                 if use_pool:
                     sid = self._star_ids[idx]
                     self.coords(sid, px - sz, py - sz, px + sz, py + sz)
@@ -492,8 +568,8 @@ class _VisualizerCanvas(tk.Canvas):
 
     def _draw_circular_orbit(self, w: int, h: int, bands: list[float], playing: bool, alpha: float = 1.0):
         cx, cy = w * 0.5, h * 0.5
-        base_r = min(w, h) * (0.18 + self._bass * 0.06)
-        max_ext = min(w, h) * 0.24
+        base_r = min(w, h) * (0.18 + self._bass * 0.07 + self._beat * 0.04)
+        max_ext = min(w, h) * 0.25
         n = len(bands)
         rot = self._phase * 0.55
 
@@ -525,8 +601,8 @@ class _VisualizerCanvas(tk.Canvas):
 
     def _draw_lissajous(self, w: int, h: int, wave_pts: list[float], playing: bool, alpha: float = 1.0, *, use_pool: bool = True):
         cx, cy = w * 0.5, h * 0.5
-        amp_x = w * (0.34 + self._mid * 0.08)
-        amp_y = h * (0.34 + self._bass * 0.08)
+        amp_x = w * (0.34 + self._mid * 0.08 + self._beat * 0.04)
+        amp_y = h * (0.34 + self._bass * 0.08 + self._beat * 0.04)
         fx = 2.0 + int(self._bass * 2.0)
         fy = 3.0 + int(self._treble * 2.0)
 
@@ -536,7 +612,7 @@ class _VisualizerCanvas(tk.Canvas):
         wn = max(1, len(wave_pts))
         for i in range(steps + 1):
             t = 2.0 * math.pi * i / steps
-            w_mod = wave_pts[i % wn] * (0.28 if playing else 0.04)
+            w_mod = wave_pts[i % wn] * (0.30 if playing else 0.0)
             x1 = cx + math.sin(fx * t + self._phase) * amp_x * (1.0 + w_mod)
             y1 = cy + math.sin(fy * t + self._phase * 0.7) * amp_y * (1.0 - w_mod)
             pts_a.extend((x1, y1))
@@ -563,7 +639,7 @@ class _VisualizerCanvas(tk.Canvas):
         cx = w * 0.5
         scroll = (self._phase * 0.6) % 1.0
 
-        sun_r = min(w, h) * (0.11 + self._bass * 0.05)
+        sun_r = min(w, h) * (0.11 + self._bass * 0.06 + self._beat * 0.03)
         self.create_oval(
             cx - sun_r, horizon_y - sun_r, cx + sun_r, horizon_y + sun_r,
             fill=_fade_hex("#f43f5e", alpha * 0.55), outline=_fade_hex("#fbbf24", alpha), width=2, tags="vector",
@@ -579,9 +655,9 @@ class _VisualizerCanvas(tk.Canvas):
             for c in range(cols):
                 u = (c / (cols - 1)) - 0.5
                 b_idx = min(len(bands) - 1, int(abs(u * 2.0) * (len(bands) - 1)))
-                hill = bands[b_idx] * (1.0 - abs(u) * 0.3) * (34.0 + persp * 65.0)
+                hill = bands[b_idx] * (1.0 - abs(u) * 0.3) * (36.0 + persp * 68.0)
                 if not playing:
-                    hill *= 0.25
+                    hill = 0.0
                 x = cx + u * span_w
                 y = y_base - hill
                 row_pts.append((x, y))
@@ -597,13 +673,14 @@ class _VisualizerCanvas(tk.Canvas):
             self.create_line(*col_flat, fill=cross_col, width=1, tags="vector")
 
     def _draw_fireworks(self, w: int, h: int, playing: bool, alpha: float = 1.0):
-        if (self._bass - self._prev_bass > 0.09 and len(self._sparks) < 220) or (
-            len(self._sparks) < 24 and int(self._phase * 10) % 15 == 0
+        if playing and (
+            (self._bass - self._prev_bass > 0.08 and len(self._sparks) < 220)
+            or (len(self._sparks) < 24 and int(self._phase * 10) % 15 == 0)
         ):
             bx = self._rng.uniform(w * 0.2, w * 0.8)
             by = self._rng.uniform(h * 0.2, h * 0.7)
             col = self._rng.choice(("#38bdf8", "#f472b6", "#facc15", "#4ade80", "#fb923c"))
-            count = 18 if playing else 10
+            count = 18
             for k in range(count):
                 ang = (2.0 * math.pi * k / count) + self._rng.uniform(-0.15, 0.15)
                 spd = self._rng.uniform(2.0, 6.5 + self._bass * 6.0)
@@ -666,7 +743,7 @@ class _VisualizerCanvas(tk.Canvas):
         coords = []
         for i, v in enumerate(wave_pts):
             x = pad + usable_w * (i / max(1, len(wave_pts) - 1))
-            y = mid_y - v * (h * 0.25 if playing else 2.0)
+            y = mid_y - v * (h * 0.25 if playing else 0.0)
             coords.extend((x, y))
         if len(coords) >= 4:
             wave_col = _fade_hex("#ffffff", alpha)

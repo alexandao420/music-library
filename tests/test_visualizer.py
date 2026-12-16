@@ -163,5 +163,33 @@ class TestVisualizer(unittest.TestCase):
         self.assertEqual(states[-1], False)
         self.assertEqual(canvas_calls[-1], "stop")
 
+    def test_visualizer_canvas_freezes_when_not_playing(self):
+        c = object.__new__(visualizer_page._VisualizerCanvas)
+        c._active = True
+        c._last_tick_t = 0.0
+        c._phase = 1.5
+        c._bass = 0.5
+        c._mid = 0.4
+        c._treble = 0.3
+        c._prev_bass = 0.5
+        c._beat = 0.2
+        c._fb = None
+        c._img_id = None
+        c._idle_text_id = 1
+        c.app = types.SimpleNamespace(
+            player=types.SimpleNamespace(current=None, paused=False, position=lambda: 0.0),
+            visualizer=None,
+        )
+        c.winfo_exists = lambda: True
+        c.winfo_width = lambda: 800
+        c.winfo_height = lambda: 600
+        c.delete = lambda *_a: None
+        c.itemconfigure = lambda *_a, **_kw: None
+        c.coords = lambda *_a: None
+        c.tag_raise = lambda *_a: None
+        c._schedule = lambda: None
+        c._tick()
+        self.assertEqual(c._phase, 1.5)
+
 if __name__ == "__main__":
     unittest.main()
