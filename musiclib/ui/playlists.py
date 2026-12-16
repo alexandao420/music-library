@@ -84,6 +84,11 @@ class Playlists:
         m.add_separator()
         m.add_command(label="Edit tags & cover...", accelerator="Ctrl+E", command=self.edit_tags)
         m.add_command(
+            label="Find songs with same cover art...",
+            state="normal" if have else "disabled",
+            command=lambda: self.find_same_cover(have[0]),
+        )
+        m.add_command(
             label="Fix wrong tags & filenames...",
             state="normal" if have else "disabled",
             command=lambda: self.fix_tags_and_names(rows=have),

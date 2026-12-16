@@ -470,6 +470,10 @@ class CatalogPage:
         m.add_separator()
         if hasattr(self.app, "edit_tags"):
             m.add_command(label="Edit tags & cover...", command=lambda: self._edit_tags(rows))
+        if hasattr(self.app, "find_same_cover"):
+            have_cov = [r for r in rows if r["local_path"]]
+            if have_cov:
+                m.add_command(label="Find songs with same cover art...", command=lambda: self.app.find_same_cover(have_cov[0]))
         if hasattr(self.app, "fix_tags_and_names"):
             local_rows = [r for r in rows if r["local_path"]]
             if local_rows:
@@ -494,6 +498,10 @@ class CatalogPage:
         m.add_separator()
         if hasattr(self.app, "edit_tags"):
             m.add_command(label="Edit tags & cover...", command=lambda: self._edit_tags(rows))
+        if hasattr(self.app, "find_same_cover"):
+            have_cov = [r for r in rows if r["local_path"]]
+            if have_cov:
+                m.add_command(label="Find songs with same cover art...", command=lambda: self.app.find_same_cover(have_cov[0]))
         if hasattr(self.app, "fix_tags_and_names"):
             local_rows = [r for r in rows if r["local_path"]]
             if local_rows:

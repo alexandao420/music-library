@@ -303,6 +303,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_command(label="Save the queue as a playlist...", command=self.save_queue_as_playlist)
         m = menu("Library")
         m.add_command(label="Search library...", accelerator="Ctrl+F", command=self.open_search_dialog)
+        m.add_command(label="Find songs with same cover art...", command=self.find_same_cover)
         m.add_separator()
         m.add_command(label="Relink loose files to library tracks...", command=self.relink)
         m.add_command(label="Find duplicates (by name)", command=self.dedupe)

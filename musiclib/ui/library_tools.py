@@ -499,9 +499,14 @@ class LibraryTools:
         webbrowser.open(out.as_uri())
         self.status.set(f"Dashboard written to {out}")
         
-    def edit_tags(self):
+    def edit_tags(self, rows=None):
         from .tag_editor import open_tag_editor
-        open_tag_editor(self, self._selected_rows())
+        open_tag_editor(self, self._selected_rows() if rows is None else rows)
+
+    def find_same_cover(self, row=None):
+        from .cover_search_dialog import open_cover_search_dialog
+        target = row if row is not None else (self._selected_rows()[:1] or [None])[0]
+        open_cover_search_dialog(self, target)
 
     def organize_files(self, rows=None):
         from .organizer_dialog import open_organizer_dialog

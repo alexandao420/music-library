@@ -101,6 +101,8 @@ _TRACK_MIGRATIONS = {
     "year": "TEXT",
     "genre": "TEXT",
     "track_number": "TEXT",
+    "cover_hash": "TEXT",
+    "cover_dhash": "TEXT",
 }
 
 
@@ -155,6 +157,7 @@ class Library:
                 "SELECT rowid FROM playlist_tracks WHERE playlist_id=? ORDER BY rowid", (pid,)).fetchall()
             self.conn.executemany("UPDATE playlist_tracks SET position=? WHERE rowid=?",
                                   [(n, r[0]) for n, r in enumerate(rows, 1)])
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_tracks_cover_hash ON tracks(cover_hash)")
         self.conn.commit()
         self._ensure_fts()
 
