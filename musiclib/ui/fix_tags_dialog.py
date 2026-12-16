@@ -74,7 +74,7 @@ class FixTagsDialog:
         )
         self.scope_cb.pack(side="left", padx=(0, 6))
 
-        pl_names = [r["name"] for r in app.lib.playlists()]
+        pl_names = [r["name"] for r in app.lib.playlist_summaries()]
         active_pl = app.playlist.get() if hasattr(app, "playlist") and app.playlist.get() in pl_names else (pl_names[0] if pl_names else "")
         self.scope_playlist_var = tk.StringVar(value=active_pl)
         self.scope_playlist_cb = ttk.Combobox(
