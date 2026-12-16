@@ -28,8 +28,23 @@ class Playing:
         info.pack(side="left", fill="x", expand=True)
         self.now_title = tk.StringVar(value="Nothing playing")
         self.now_artist = tk.StringVar(value="Double-click a track, or press Random pick")
-        ttk.Label(info, textvariable=self.now_title, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(info, textvariable=self.now_artist, style="CardDim.TLabel").pack(anchor="w")
+        title_row = ttk.Frame(info, style="Card.TFrame")
+        title_row.pack(fill="x")
+        title_lbl = ttk.Label(title_row, textvariable=self.now_title, style="Title.TLabel")
+        title_lbl.pack(side="left")
+        self.player_menu_btn = ttk.Button(
+            title_row,
+            text="⋯",
+            style="Side.TButton",
+            width=3,
+            state="disabled",
+            command=self._open_player_menu,
+        )
+        self.player_menu_btn.pack(side="left", padx=(8, 0))
+        artist_lbl = ttk.Label(info, textvariable=self.now_artist, style="CardDim.TLabel")
+        artist_lbl.pack(anchor="w")
+        for w in (self.cover, title_row, title_lbl, artist_lbl):
+            w.bind("<Button-3>", lambda e: self._player_track_menu(e.x_root, e.y_root))
         seekrow = ttk.Frame(info, style="Card.TFrame")
         seekrow.pack(fill="x", pady=(4, 0))
         self.pos_text = tk.StringVar(value="0:00")
@@ -120,6 +135,10 @@ class Playing:
             self.status.set(f"Player: {exc}")
         self.after(250, self._tick)
 
+    def _open_player_menu(self):
+        btn = self.player_menu_btn
+        self._player_track_menu(btn.winfo_rootx(), btn.winfo_rooty())
+
     def _seek_release(self, _event):
         self._dragging = False
         if self.player.current is not None:
@@ -130,6 +149,8 @@ class Playing:
         if row is None:
             self.now_title.set("Nothing playing")
             self.now_artist.set("Double-click a track, or press Random pick")
+            if hasattr(self, "player_menu_btn"):
+                self.player_menu_btn.configure(state="disabled")
             self.play_btn.configure(text="▶")
             self.seek_var.set(0)
             self.pos_text.set("0:00")
@@ -146,6 +167,8 @@ class Playing:
             return
         self.now_title.set(row["title"])
         self.now_artist.set(row["artist"] or "Unknown artist")
+        if hasattr(self, "player_menu_btn"):
+            self.player_menu_btn.configure(state="normal")
         self.play_btn.configure(text="⏸" if state == "playing" else "▶")
         dur = self.player.duration or 0
         self.seek.configure(to=max(dur, 1))

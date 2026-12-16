@@ -287,12 +287,57 @@ class SidePanel:
         m.add_command(label="Show in the song list", command=lambda: self._show_song(rows[0]))
         m.post(event.x_root, event.y_root)
 
-    def _show_song(self, r):
-        self.search.set(r["title"])
+    def show_song_in_library(self, r):
+        """Switch to the Songs view, clear filters if needed, and select/scroll to `r`."""
+        if not r:
+            return
+        self.search.set("")
         self.show.set("all")
         self.playlist.set("(all)")
         self.owner.set("(all)")
-        self.refresh()
+        if hasattr(self, "match_filter"):
+            self.match_filter.set("Both")
+        self.view.set("songs")
+        self._show_view()
+        iid = str(r["id"])
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid)
+            self.tree.focus(iid)
+            self.tree.see(iid)
+            self.show_detail()
+
+    def show_album_in_library(self, r):
+        """Switch to the Albums view and select the track's album."""
+        if not r:
+            return
+        album = (r["album"] or "").strip() if "album" in r.keys() else ""
+        artist = (r["artist"] or "").strip() if "artist" in r.keys() else ""
+        self.set_view("albums")
+        self.albums_page.select_item(album or "(No Album)", artist)
+
+    def show_artist_in_library(self, r):
+        """Switch to the Artists view and select the track's artist."""
+        if not r:
+            return
+        artist = (r["artist"] or "").strip() if "artist" in r.keys() else ""
+        self.set_view("artists")
+        self.artists_page.select_item(artist or "(Unknown Artist)")
+
+    def open_song_folder(self, r):
+        """Open the folder containing the track's local file in the OS file manager."""
+        import subprocess
+        import webbrowser
+
+        lp = r["local_path"] if r else None
+        if not lp or not os.path.exists(lp):
+            return messagebox.showinfo("Open file location", "No local file found for this track.")
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(lp)])
+        else:
+            webbrowser.open(f"file://{os.path.dirname(os.path.abspath(lp))}")
+
+    def _show_song(self, r):
+        self.show_song_in_library(r)
 
     def clear_history(self):
         n = self.lib.history_count()

@@ -84,8 +84,8 @@ class Sharing:
             if st != presence.OFF:
                 self.status.set(f"Discord: {st}")
 
-    def copy_links(self):
-        rows = self._selected_rows()
+    def copy_links(self, rows=None):
+        rows = self._selected_rows() if rows is None else rows
         links = [pick.song_link(r) for r in rows if pick.song_link(r)]
         if links:
             self.clipboard_clear()
@@ -111,8 +111,8 @@ class Sharing:
             return None
         return row
 
-    def open_song_online(self):
-        rows = self._selected_rows()
+    def open_song_online(self, rows=None):
+        rows = self._selected_rows() if rows is None else rows
         links = [pick.song_link(r) for r in rows if pick.song_link(r)]
         if not links:
             return messagebox.showinfo("Open", "No Spotify/YouTube link for the selected song.")

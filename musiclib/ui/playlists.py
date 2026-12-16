@@ -53,37 +53,34 @@ class Playlists:
         m = self._add_menu(self, rows)
         m.post(self.winfo_pointerx(), self.winfo_pointery())
 
-    def _tree_menu(self, event):
-        iid = self.tree.identify_row(event.y)
-        if not iid:
-            return
-        if iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-        rows = self._selected_rows()
-        m = self._new_menu()
-        m.add_command(label="Play", accelerator="Enter", command=self.play_selected)
+    def _add_track_actions(self, m, rows, *, include_play=True, include_reorder=False):
+        """Populate `m` with standard song-list actions for `rows`."""
+        if include_play:
+            m.add_command(label="Play", accelerator="Enter", command=self.play_selected)
         m.add_command(label="Play next", command=lambda: self._queue_add(rows, "next"))
         m.add_command(label="Add to queue", command=lambda: self._queue_add(rows, "last"))
         m.add_separator()
         m.add_cascade(label="Add to playlist", menu=self._add_menu(m, rows))
-        pl = self._playlist_arg()
-        if pl:
-            m.add_command(label=f"Remove from '{pl}'", command=lambda: self.remove_from_playlist(rows))
-            if self._reorder_state()[0]:
-                m.add_command(label="Move up one place", accelerator="Alt+Up", command=lambda: self._nudge(-1))
-                m.add_command(label="Move down one place", accelerator="Alt+Down", command=lambda: self._nudge(1))
-                m.add_command(label="Move to top", command=lambda: self.move_selected("top"))
-                m.add_command(label="Move to bottom", command=lambda: self.move_selected("bottom"))
+        if include_reorder:
+            pl = self._playlist_arg()
+            if pl:
+                m.add_command(label=f"Remove from '{pl}'", command=lambda: self.remove_from_playlist(rows))
+                if self._reorder_state()[0]:
+                    m.add_command(label="Move up one place", accelerator="Alt+Up", command=lambda: self._nudge(-1))
+                    m.add_command(label="Move down one place", accelerator="Alt+Down", command=lambda: self._nudge(1))
+                    m.add_command(label="Move to top", command=lambda: self.move_selected("top"))
+                    m.add_command(label="Move to bottom", command=lambda: self.move_selected("bottom"))
         m.add_separator()
-        m.add_command(label="Open in Spotify / YouTube", command=self.open_song_online)
-        m.add_command(label="Copy link(s)", command=self.copy_links)
+        m.add_command(label="Open in Spotify / YouTube", command=lambda: self.open_song_online(rows=rows))
+        m.add_command(label="Copy link(s)", command=lambda: self.copy_links(rows=rows))
         m.add_separator()
         todo = [r for r in rows if not r["local_path"]]
         m.add_command(label="Download song" if len(todo) == 1 else f"Download {len(todo)} songs",
                       state="normal" if todo else "disabled", command=lambda: self.download(rows=todo))
         have = [r for r in rows if r["local_path"]]
         m.add_separator()
-        m.add_command(label="Edit tags & cover...", accelerator="Ctrl+E", command=self.edit_tags)
+        m.add_command(label="Edit tags & cover...", accelerator="Ctrl+E" if include_play else "",
+                      command=lambda: self.edit_tags(rows=rows))
         m.add_command(
             label="Find songs with same cover art...",
             state="normal" if have else "disabled",
@@ -99,10 +96,84 @@ class Playlists:
             state="normal" if have else "disabled",
             command=lambda: self.organize_files(rows=have),
         )
+        if len(have) == 1 and hasattr(self, "open_song_folder"):
+            m.add_command(label="Open file location", command=lambda r=have[0]: self.open_song_folder(r))
         m.add_separator()
         m.add_command(label="Delete file from computer..." if len(have) < 2 else f"Delete {len(have)} files from computer...",
                       state="normal" if have else "disabled", command=lambda: self.delete_song_files(have))
+
+    def _tree_menu(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        rows = self._selected_rows()
+        m = self._new_menu()
+        self._add_track_actions(m, rows, include_play=True, include_reorder=True)
+        m.add_separator()
+        table_copy.add_copy_menu_items(m, self.tree, event.x, event.y, status_var=self.status)
         m.post(event.x_root, event.y_root)
+
+    def _player_track_menu(self, x_root, y_root):
+        """Context menu for the currently playing track in the bottom player bar."""
+        row = self.player.current
+        m = self._new_menu()
+        if row is None:
+            m.add_command(label="(nothing playing)", state="disabled")
+            m.post(x_root, y_root)
+            return
+
+        title = (row["title"] or "").strip()
+        artist = (row["artist"] or "").strip()
+        album = (row["album"] or "").strip() if "album" in row.keys() else ""
+
+        m.add_command(label="Show in Songs list", command=lambda r=row: self.show_song_in_library(r))
+        alb_lbl = f"Go to Album ({table_copy.short_label(album, 26)})" if album else "Go to Album"
+        m.add_command(label=alb_lbl, command=lambda r=row: self.show_album_in_library(r))
+        art_lbl = f"Go to Artist ({table_copy.short_label(artist, 26)})" if artist else "Go to Artist"
+        m.add_command(label=art_lbl, command=lambda r=row: self.show_artist_in_library(r))
+
+        pl_menu = self._new_menu(m)
+        pls = self.membership.get(row["id"], ())
+        if pls:
+            for pl_name, _owner in pls:
+                pl_menu.add_command(
+                    label=pl_name,
+                    command=lambda n=pl_name: self.open_playlist_page_item({"name": n, "kind": "playlist"}),
+                )
+            pl_menu.add_separator()
+        else:
+            pl_menu.add_command(label="(not in any playlist)", state="disabled")
+        pl_menu.add_command(label="Open Playlists tab", command=lambda: self.set_view("playlists"))
+        m.add_cascade(label="Open in Playlist", menu=pl_menu)
+
+        copy_menu = self._new_menu(m)
+        if title:
+            copy_menu.add_command(
+                label=f"Copy title: '{table_copy.short_label(title, 28)}'",
+                command=lambda t=title: table_copy.copy_to_clipboard(self, t, self.status),
+            )
+        if artist:
+            copy_menu.add_command(
+                label=f"Copy artist: '{table_copy.short_label(artist, 28)}'",
+                command=lambda t=artist: table_copy.copy_to_clipboard(self, t, self.status),
+            )
+        if artist and title:
+            full = f"{artist} - {title}"
+            copy_menu.add_command(
+                label="Copy 'Artist - Title'",
+                command=lambda t=full: table_copy.copy_to_clipboard(self, t, self.status),
+            )
+        if album:
+            copy_menu.add_command(
+                label=f"Copy album: '{table_copy.short_label(album, 28)}'",
+                command=lambda t=album: table_copy.copy_to_clipboard(self, t, self.status),
+            )
+        m.add_cascade(label="Copy", menu=copy_menu)
+        m.add_separator()
+        self._add_track_actions(m, [row], include_play=False, include_reorder=False)
+        m.post(x_root, y_root)
 
     def _ask_name(self, title, initial=""):
         name = simpledialog.askstring(title, "Name:", initialvalue=initial, parent=self)
