@@ -138,5 +138,30 @@ class TestVisualizer(unittest.TestCase):
         self.assertIsNone(c._prev_preset)
         self.assertEqual(c._blend, 1.0)
 
+    def test_visualizer_page_refresh_suspends_and_resumes_mini_visualizer(self):
+        page = object.__new__(visualizer_page.VisualizerPage)
+        states = []
+        mini = types.SimpleNamespace(set_suspended=lambda v: states.append(v))
+        canvas_calls = []
+        page.canvas = types.SimpleNamespace(
+            start=lambda: canvas_calls.append("start"),
+            stop=lambda: canvas_calls.append("stop"),
+        )
+        page._fs_win = None
+        view_state = {"v": "visualizer"}
+        page.app = types.SimpleNamespace(
+            view=types.SimpleNamespace(get=lambda: view_state["v"]),
+            visualizer=mini,
+        )
+
+        page.refresh()
+        self.assertEqual(states[-1], True)
+        self.assertEqual(canvas_calls[-1], "start")
+
+        view_state["v"] = "songs"
+        page.refresh()
+        self.assertEqual(states[-1], False)
+        self.assertEqual(canvas_calls[-1], "stop")
+
 if __name__ == "__main__":
     unittest.main()

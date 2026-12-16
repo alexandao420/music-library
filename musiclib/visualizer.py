@@ -10,12 +10,13 @@ import tkinter as tk
 import wave
 from pathlib import Path
 from . import log as _log
+
 _logger = _log.get_logger(__name__)
 
 BANDS = 16
-FPS = 20
+FPS = 40
 SAMPLE_RATE = 11025
-HOP_SAMPLES = SAMPLE_RATE // FPS  # ~551 samples per 50ms frame
+HOP_SAMPLES = SAMPLE_RATE // FPS  # ~275 samples per 25ms frame
 WAVE_POINTS = 32
 MODES = ("winamp", "modern", "scope", "off")
 MODE_LABELS = {
@@ -31,6 +32,7 @@ _WIN_N = 128
 _FREQS = [65.0 * ((4800.0 / 65.0) ** (i / (BANDS - 1))) for i in range(BANDS)]
 _GOERTZEL_COEFFS = [2.0 * math.cos(2.0 * math.pi * f / SAMPLE_RATE) for f in _FREQS]
 _HANN = [0.5 * (1.0 - math.cos(2.0 * math.pi * n / (_WIN_N - 1))) for n in range(_WIN_N)]
+_SEGS = 10
 
 
 def ffmpeg_path() -> str | None:
@@ -229,7 +231,7 @@ class AudioSpectrum:
 
 
 class WinampVisualizer(tk.Canvas):
-    """Compact Winamp-style spectrum/oscilloscope canvas."""
+    """Compact Winamp-style spectrum/oscilloscope canvas with pooled items."""
 
     def __init__(self, master, get_state, on_mode_change=None, mode="winamp", width=188, height=52):
         super().__init__(
@@ -251,20 +253,95 @@ class WinampVisualizer(tk.Canvas):
         self._peak_hold = [0] * BANDS
         self._phase = 0.0
         self._after_id = None
+        self._suspended = False
         self._accent = "#338ced"
         self._fg2 = "#9a9a9a"
 
+        # Pre-allocate reusable canvas primitives (zero delete/create per frame)
+        self._canvas_w = width
+        self._canvas_h = height
+        self._off_text_id = self.create_text(
+            width // 2, height // 2, text="VIZ OFF", fill=self._fg2, font=("Segoe UI", 8, "bold"), state="hidden"
+        )
+        self._scope_mid_id = self.create_line(4, height / 2.0, width - 4, height / 2.0, fill="#19222b", state="hidden")
+        self._scope_line_id = self.create_line(0, 0, 0, 0, fill="#24f060", width=2, smooth=True, state="hidden")
+
+        self._modern_bar_ids = [
+            self.create_rectangle(0, 0, 0, 0, fill=self._accent, outline="", state="hidden") for _ in range(BANDS)
+        ]
+        self._peak_ids = [
+            self.create_rectangle(0, 0, 0, 0, fill="#f5f5f5", outline="", state="hidden") for _ in range(BANDS)
+        ]
+        self._seg_ids: list[list[int]] = []
+        for _ in range(BANDS):
+            col_segs = []
+            for s in range(_SEGS):
+                color = "#ff3838" if s >= _SEGS - 2 else ("#f2d824" if s >= _SEGS - 4 else "#1ee64e")
+                col_segs.append(self.create_rectangle(0, 0, 0, 0, fill=color, outline="", state="hidden"))
+            self._seg_ids.append(col_segs)
+
+        self._layout_geometry(width, height)
         self.bind("<Button-1>", lambda _e: self.cycle_mode())
         self._schedule()
+
+    def _layout_geometry(self, w: int, h: int):
+        """Precompute static X coordinates and segment Y slots."""
+        self._canvas_w = w
+        self._canvas_h = h
+        self.coords(self._off_text_id, w // 2, h // 2)
+        self.coords(self._scope_mid_id, 4, h / 2.0, w - 4, h / 2.0)
+
+        pad_x, pad_y = 5, 4
+        usable_w = w - pad_x * 2
+        usable_h = h - pad_y * 2
+        gap = 2
+        bar_w = max(4, (usable_w - gap * (BANDS - 1)) // BANDS)
+        seg_h = max(2, (usable_h - (_SEGS - 1)) // _SEGS)
+
+        self._band_x: list[tuple[int, int]] = []
+        self._seg_y: list[tuple[int, int]] = []
+        for s in range(_SEGS):
+            y1 = h - pad_y - s * (seg_h + 1)
+            y0 = y1 - seg_h + 1
+            self._seg_y.append((y0, y1))
+
+        for i in range(BANDS):
+            x0 = pad_x + i * (bar_w + gap)
+            x1 = x0 + bar_w
+            self._band_x.append((x0, x1))
+            for s in range(_SEGS):
+                y0, y1 = self._seg_y[s]
+                self.coords(self._seg_ids[i][s], x0, y0, x1, y1)
+
+    def set_suspended(self, suspended: bool):
+        """Pause/resume rendering loop without clearing decoded spectrum (used when fullscreen/tab visualizer is active)."""
+        suspended = bool(suspended)
+        if self._suspended == suspended:
+            return
+        self._suspended = suspended
+        if suspended:
+            if self._after_id is not None:
+                try:
+                    self.after_cancel(self._after_id)
+                except Exception:
+                    _logger.debug("Suppressed error in visualizer", exc_info=True)
+                self._after_id = None
+        else:
+            if self._after_id is None and self.winfo_exists():
+                self._schedule()
 
     def set_palette(self, p: dict):
         self._accent = p.get("accent", "#338ced")
         self._fg2 = p.get("fg2", "#9a9a9a")
         self.configure(highlightbackground=p.get("border", "#2b2f38"))
+        self.itemconfigure(self._off_text_id, fill=self._fg2)
+        for bar_id in self._modern_bar_ids:
+            self.itemconfigure(bar_id, fill=self._accent)
 
     def set_mode(self, mode: str):
         if mode in MODES:
             self.mode = mode
+            self._draw()
 
     def cycle_mode(self):
         idx = (MODES.index(self.mode) + 1) % len(MODES)
@@ -289,11 +366,12 @@ class WinampVisualizer(tk.Canvas):
         self.spectrum.clear()
 
     def _schedule(self):
-        if self.winfo_exists():
+        if not self._suspended and self.winfo_exists():
             self._after_id = self.after(1000 // FPS, self._tick)
 
     def _tick(self):
-        if not self.winfo_exists():
+        self._after_id = None
+        if self._suspended or not self.winfo_exists():
             return
         self._phase += 1.0 / FPS
         playing, pos = self._get_state()
@@ -303,36 +381,50 @@ class WinampVisualizer(tk.Canvas):
             else:
                 target, wave_pts = [0.0] * BANDS, [0.0] * WAVE_POINTS
 
+            decay = 0.84  # Adjusted for 40 FPS so falloff matches original 20 FPS feel
             for i in range(BANDS):
                 t = target[i]
                 if t >= self._bars[i]:
                     self._bars[i] = t
                 else:
-                    self._bars[i] = max(0.0, self._bars[i] * 0.72)
+                    self._bars[i] = max(0.0, self._bars[i] * decay)
 
                 if self._bars[i] >= self._peaks[i]:
                     self._peaks[i] = self._bars[i]
-                    self._peak_hold[i] = 6
+                    self._peak_hold[i] = 12
                 elif self._peak_hold[i] > 0:
                     self._peak_hold[i] -= 1
                 else:
-                    self._peaks[i] = max(0.0, self._peaks[i] - 0.045)
+                    self._peaks[i] = max(0.0, self._peaks[i] - 0.022)
 
             self._draw(wave_pts if playing else [0.0] * WAVE_POINTS)
         self._schedule()
 
+    def _hide_all_layers(self):
+        self.itemconfigure(self._off_text_id, state="hidden")
+        self.itemconfigure(self._scope_mid_id, state="hidden")
+        self.itemconfigure(self._scope_line_id, state="hidden")
+        for i in range(BANDS):
+            self.itemconfigure(self._modern_bar_ids[i], state="hidden")
+            self.itemconfigure(self._peak_ids[i], state="hidden")
+            for seg_id in self._seg_ids[i]:
+                self.itemconfigure(seg_id, state="hidden")
+
     def _draw(self, wave_pts: list[float] | None = None):
-        self.delete("all")
         w = int(self.cget("width"))
         h = int(self.cget("height"))
+        if w != self._canvas_w or h != self._canvas_h:
+            self._layout_geometry(w, h)
+
+        self._hide_all_layers()
 
         if self.mode == "off":
-            self.create_text(w // 2, h // 2, text="VIZ OFF", fill=self._fg2, font=("Segoe UI", 8, "bold"))
+            self.itemconfigure(self._off_text_id, state="normal")
             return
 
         if self.mode == "scope":
             mid = h / 2.0
-            self.create_line(4, mid, w - 4, mid, fill="#19222b")
+            self.itemconfigure(self._scope_mid_id, state="normal")
             pts = wave_pts or [0.0] * WAVE_POINTS
             coords = []
             for i, v in enumerate(pts):
@@ -340,45 +432,41 @@ class WinampVisualizer(tk.Canvas):
                 y = mid - v * (h * 0.42)
                 coords.extend((x, y))
             if len(coords) >= 4:
-                self.create_line(*coords, fill="#24f060", width=2, smooth=True)
+                self.coords(self._scope_line_id, *coords)
+                self.itemconfigure(self._scope_line_id, state="normal")
             return
 
-        # Bars (winamp segmented or modern)
-        pad_x, pad_y = 5, 4
-        usable_w = w - pad_x * 2
+        pad_y = 4
         usable_h = h - pad_y * 2
-        gap = 2
-        bar_w = max(4, (usable_w - gap * (BANDS - 1)) // BANDS)
-        segs = 10
-        seg_h = max(2, (usable_h - (segs - 1)) // segs)
 
-        for i in range(BANDS):
-            x0 = pad_x + i * (bar_w + gap)
-            x1 = x0 + bar_w
-            val = self._bars[i]
-            peak = self._peaks[i]
-
-            if self.mode == "modern":
+        if self.mode == "modern":
+            for i in range(BANDS):
+                x0, x1 = self._band_x[i]
+                val = self._bars[i]
+                peak = self._peaks[i]
                 bh = int(round(val * usable_h))
                 if bh > 0:
-                    self.create_rectangle(x0, h - pad_y - bh, x1, h - pad_y, fill=self._accent, outline="")
+                    bar_id = self._modern_bar_ids[i]
+                    self.coords(bar_id, x0, h - pad_y - bh, x1, h - pad_y)
+                    self.itemconfigure(bar_id, state="normal")
                 if peak > 0.03:
                     py = h - pad_y - int(round(peak * usable_h))
-                    self.create_rectangle(x0, max(pad_y, py - 2), x1, max(pad_y, py), fill="#e6f2ff", outline="")
-            else:
-                lit = int(round(val * segs))
+                    pk_id = self._peak_ids[i]
+                    self.coords(pk_id, x0, max(pad_y, py - 2), x1, max(pad_y, py))
+                    self.itemconfigure(pk_id, fill="#e6f2ff", state="normal")
+        else:
+            for i in range(BANDS):
+                x0, x1 = self._band_x[i]
+                val = self._bars[i]
+                peak = self._peaks[i]
+                lit = int(round(val * _SEGS))
+                col_segs = self._seg_ids[i]
                 for s in range(lit):
-                    y1 = h - pad_y - s * (seg_h + 1)
-                    y0 = y1 - seg_h + 1
-                    if s >= segs - 2:
-                        color = "#ff3838"
-                    elif s >= segs - 4:
-                        color = "#f2d824"
-                    else:
-                        color = "#1ee64e"
-                    self.create_rectangle(x0, y0, x1, y1, fill=color, outline="")
+                    self.itemconfigure(col_segs[s], state="normal")
                 if peak > 0.04:
-                    ps = min(segs - 1, int(round(peak * (segs - 1))))
-                    py1 = h - pad_y - ps * (seg_h + 1)
+                    ps = min(_SEGS - 1, int(round(peak * (_SEGS - 1))))
+                    py1 = h - pad_y - ps * (max(2, (usable_h - (_SEGS - 1)) // _SEGS) + 1)
                     py0 = py1 - 1
-                    self.create_rectangle(x0, py0, x1, py1 + 1, fill="#f5f5f5", outline="")
+                    pk_id = self._peak_ids[i]
+                    self.coords(pk_id, x0, py0, x1, py1 + 1)
+                    self.itemconfigure(pk_id, fill="#f5f5f5", state="normal")

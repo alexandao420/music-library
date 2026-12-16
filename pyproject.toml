@@ -27,6 +27,7 @@ dependencies = [
     "requests",
     "pyperclip",
     "pygame>=2.5",
+    "numpy",
 ]
 
 [project.optional-dependencies]

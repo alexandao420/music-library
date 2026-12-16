@@ -34,7 +34,7 @@ class MainArea:
 
         cur = self.view.get()
         if cur != "visualizer":
-            self.visualizer_page.canvas.stop()
+            self.visualizer_page.refresh()
         if cur in pages:
             page = pages[cur]
             page.bar.pack(side="left", fill="x", expand=True)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 try:
     import tkinter as tk
-    _TCL_ERR = tk.TclError
+    _TCL_ERR = getattr(tk, 'TclError', Exception)
 except ImportError:  # pragma: no cover - headless test environments
     tk = None
     _TCL_ERR = Exception
