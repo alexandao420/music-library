@@ -548,12 +548,11 @@ class LibraryTools:
                 return existing
             existing._on_close()
 
-        pool = [r for r in (rows if rows is not None else self._selected_rows()) if r["local_path"]]
-        if not pool:
-            pool = [r for r in self.lib.tracks(local=True) if r["local_path"]]
-        if not pool:
+        explicit_rows = rows is not None
+        pool = [r for r in (rows if explicit_rows else self._selected_rows()) if r["local_path"]]
+        if not self.lib.tracks(local=True):
             return messagebox.showinfo("Fix tags & filenames", "No local files in library yet.")
-        self._fix_tags_dialog = FixTagsDialog(self, pool)
+        self._fix_tags_dialog = FixTagsDialog(self, pool, explicit_rows=explicit_rows)
         return self._fix_tags_dialog
 
     def autofill_tags(self, rows=None):

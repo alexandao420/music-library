@@ -1,9 +1,10 @@
 """Preview & apply dialog for identifying and fixing wrong tags and filenames."""
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from .. import fingerprint, tag_fixer, theme, tool_history
+from ..services import fix_scope, folder_cleanup
 from .tree_sort import enable_tree_sorting
 from ..db import Library
 
@@ -11,9 +12,15 @@ from ..db import Library
 class FixTagsDialog:
     """Modal/non-blocking review dialog to inspect and apply tag/filename fixes."""
 
-    def __init__(self, app, rows):
+    def __init__(self, app, rows, *, explicit_rows=False):
         self.app = app
-        self.rows = [r for r in rows if r["local_path"]]
+        self._explicit_rows = explicit_rows
+        self._selected_pool = [r for r in rows if r["local_path"]]
+        self._all_local_pool = [r for r in app.lib.tracks(local=True) if r["local_path"]]
+        self._view_pool = [r for r in getattr(app, "_shown", ()) if r["local_path"]]
+        self._missing_pool = [r for r in self._all_local_pool if fix_scope.has_missing_metadata(r)]
+        self._folder_path = folder_cleanup.infer_music_root(app.lib)
+        self.rows = list(self._selected_pool or self._all_local_pool)
         self.proposals = []
         self.selected = {}  # iid -> bool
         self._cancel = None
@@ -33,6 +40,55 @@ class FixTagsDialog:
 
         top = ttk.Frame(win, padding=(12, 10))
         top.pack(fill="x")
+
+        # Scope row 0: choose which songs to analyze/fix
+        r0 = ttk.Frame(top)
+        r0.pack(fill="x", pady=(0, 6))
+        ttk.Label(r0, text="Scope:", style="Dim.TLabel").pack(side="left", padx=(0, 4))
+
+        self._scope_options = [
+            ("selected", f"Selected songs ({len(self._selected_pool)})"),
+            ("view", f"Current view / filter ({len(self._view_pool)})"),
+            ("playlist", "Playlist..."),
+            ("missing_meta", f"Missing metadata ({len(self._missing_pool)})"),
+            ("folder", "Folder..."),
+            ("all", f"Entire library ({len(self._all_local_pool)})"),
+        ]
+        self._label_to_scope = {lbl: key for key, lbl in self._scope_options}
+        self._scope_to_label = {key: lbl for key, lbl in self._scope_options}
+
+        default_key = fix_scope.choose_default_scope(
+            selected_count=len(self._selected_pool),
+            view_count=len(self._view_pool),
+            total_local_count=len(self._all_local_pool),
+            explicit_rows=self._explicit_rows,
+        )
+        self.scope_var = tk.StringVar(value=self._scope_to_label[default_key])
+        self.scope_cb = ttk.Combobox(
+            r0,
+            textvariable=self.scope_var,
+            values=[lbl for _k, lbl in self._scope_options],
+            state="readonly",
+            width=28,
+        )
+        self.scope_cb.pack(side="left", padx=(0, 6))
+
+        pl_names = [r["name"] for r in app.lib.playlists()]
+        active_pl = app.playlist.get() if hasattr(app, "playlist") and app.playlist.get() in pl_names else (pl_names[0] if pl_names else "")
+        self.scope_playlist_var = tk.StringVar(value=active_pl)
+        self.scope_playlist_cb = ttk.Combobox(
+            r0,
+            textvariable=self.scope_playlist_var,
+            values=pl_names,
+            state="readonly",
+            width=24,
+        )
+        self.scope_folder_var = tk.StringVar(value=self._folder_path)
+        self.scope_folder_entry = ttk.Entry(r0, textvariable=self.scope_folder_var, width=30)
+        self.scope_browse_btn = ttk.Button(r0, text="Browse...", style="Side.TButton", command=self._browse_scope_folder)
+
+        self.scope_var.trace_add("write", lambda *_: self._apply_scope())
+        self.scope_playlist_var.trace_add("write", lambda *_: self._apply_scope())
 
         # Options row 1: AcoustID + API key
         r1 = ttk.Frame(top)
@@ -102,7 +158,7 @@ class FixTagsDialog:
         self.pause_btn.pack(side="right", padx=(0, 6))
         ttk.Button(r3, text="Reset history", style="Side.TButton", command=self._reset_history).pack(side="right", padx=(0, 6))
         ttk.Button(r3, text="Match report...", style="Side.TButton", command=self.app.open_match_report).pack(side="right", padx=(0, 10))
-        self._refresh_pending_label()
+        self._apply_scope(initial=True)
 
         # Status & progress
         self.status_var = tk.StringVar(value="Click Analyze to scan tags and filenames. Nothing is changed until you click Apply.")
@@ -207,6 +263,47 @@ class FixTagsDialog:
             self.app._fix_tags_dialog = None
         self.win.destroy()
 
+    def _browse_scope_folder(self):
+        if self._busy:
+            return
+        chosen = filedialog.askdirectory(
+            title="Select folder to fix tags",
+            initialdir=self.scope_folder_var.get() or None,
+            parent=self.win,
+        )
+        if chosen:
+            self.scope_folder_var.set(chosen)
+            self._apply_scope()
+
+    def _apply_scope(self, initial=False):
+        if self._busy and not initial:
+            return
+        scope_key = self._label_to_scope.get(self.scope_var.get(), "all")
+        self.scope_playlist_cb.pack_forget()
+        self.scope_folder_entry.pack_forget()
+        self.scope_browse_btn.pack_forget()
+        if scope_key == "playlist":
+            self.scope_playlist_cb.pack(side="left", padx=(0, 6))
+        elif scope_key == "folder":
+            self.scope_folder_entry.pack(side="left", padx=(0, 4))
+            self.scope_browse_btn.pack(side="left", padx=(0, 6))
+
+        self.rows = fix_scope.resolve_scope_rows(
+            self.app.lib,
+            scope_key,
+            selected_rows=self._selected_pool,
+            view_rows=self._view_pool,
+            playlist_name=self.scope_playlist_var.get(),
+            folder_path=self.scope_folder_var.get().strip(),
+            all_local_rows=self._all_local_pool,
+        )
+        if not initial:
+            self.proposals.clear()
+            self.selected.clear()
+            self.tree.delete(*self.tree.get_children())
+            self.status_var.set(f"Scope changed: {len(self.rows)} track(s) ready. Click Analyze.")
+        self._refresh_pending_label()
+
     def _refresh_pending_label(self):
         smap = tool_history.status_map(self.app.lib, "fix_tags")
         n_ver = sum(1 for r in self.rows if smap.get(int(r["id"]), "").startswith("verified:"))
@@ -254,6 +351,9 @@ class FixTagsDialog:
         self._busy = busy
         state_idle = "disabled" if busy else "normal"
         self.analyze_btn.configure(state=state_idle)
+        self.scope_cb.configure(state="disabled" if busy else "readonly")
+        self.scope_playlist_cb.configure(state="disabled" if busy else "readonly")
+        self.scope_browse_btn.configure(state=state_idle)
         self.autofix_btn.configure(state=state_idle)
         self.cancel_btn.configure(state="normal" if busy else "disabled")
         self.pause_btn.configure(state="normal" if (busy and not applying) else "disabled", text="Pause")
