@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -23,12 +24,21 @@ _meta_cache: dict[tuple[str, str], dict | None] = {}
 _cache_lock = threading.Lock()
 _mb_lock = threading.Lock()
 _last_mb_call = 0.0
+_itunes_cooldown_until = 0.0
+_ITUNES_COOLDOWN_SECONDS = 180.0
 
 
 def _get_json(url: str, timeout: float = 6.0) -> dict:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 503) and attempt == 0:
+                time.sleep(1.5)
+                continue
+            raise
 
 
 def _fetch_bytes(url: str, timeout: float = 6.0) -> bytes | None:
@@ -144,24 +154,42 @@ def lookup_musicbrainz(artist: str, title: str, timeout: float = 8.0) -> dict | 
 
 
 def lookup_metadata(artist: str, title: str, timeout: float = 6.0) -> dict | None:
-    """Look up track metadata online using iTunes first, then MusicBrainz as fallback."""
+    """Look up track metadata online using iTunes first, then MusicBrainz as fallback.
+
+    Does NOT cache None when a lookup raised a network/HTTP error (e.g. 429 rate-limit or timeout),
+    so transient failures do not permanently mark tracks as unmatched during the session.
+    """
     title = strip_collision_suffix(title)
     key = (norm(artist), norm(title))
     with _cache_lock:
         if key in _meta_cache:
             return _meta_cache[key]
 
+    global _itunes_cooldown_until
     result = None
-    try:
-        result = lookup_itunes(artist, title, timeout=timeout)
-    except Exception:
-        result = None
+    had_error = False
+    if time.monotonic() >= _itunes_cooldown_until:
+        try:
+            result = lookup_itunes(artist, title, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            result = None
+            had_error = True
+            if exc.code in (403, 429, 503):
+                # Stop hammering iTunes for a few minutes and rely on MusicBrainz fallback.
+                _itunes_cooldown_until = time.monotonic() + _ITUNES_COOLDOWN_SECONDS
+                _logger.warning("iTunes returned HTTP %s; pausing iTunes lookups for %ds", exc.code, int(_ITUNES_COOLDOWN_SECONDS))
+        except Exception:
+            result = None
+            had_error = True
+    else:
+        had_error = True
 
     if result is None or not result.get("album") or not result.get("year"):
         try:
             mb = lookup_musicbrainz(artist, title, timeout=timeout)
         except Exception:
             mb = None
+            had_error = True
         if mb is not None:
             if result is None:
                 result = mb
@@ -170,8 +198,9 @@ def lookup_metadata(artist: str, title: str, timeout: float = 6.0) -> dict | Non
                     if not result.get(k) and mb.get(k):
                         result[k] = mb[k]
 
-    with _cache_lock:
-        _meta_cache[key] = result
+    if result is not None or not had_error:
+        with _cache_lock:
+            _meta_cache[key] = result
     return result
 
 

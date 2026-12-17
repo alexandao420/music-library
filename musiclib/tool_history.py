@@ -147,6 +147,9 @@ def mark_statuses(lib, tool: str, items: list[tuple[int, str]]) -> None:
             prev_st, old_att, old_first = prev
             attempts = old_att + 1
             first_ts = old_first if old_first > 0 else now
+            if prev_st.startswith("verified:") and st in ("unmatched", "local_only"):
+                # Keep previously verified match when a re-scan hits a temporary failure / miss.
+                st = prev_st
         prev_map[tid] = (st, attempts, first_ts)
         upsert_rows.append((tool, tid, st, now, attempts, first_ts))
         log_rows.append((tool, tid, prev_st, st, now))
