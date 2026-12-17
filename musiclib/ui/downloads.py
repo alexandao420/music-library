@@ -31,11 +31,12 @@ class Downloads:
         return [r for r in rows if dl.is_missing(r)]
 
     def choose_tracks(self, rows, preselect=(), title="Choose songs to download", groups=None, header=None,
-                      extra=(), exact=False):
+                      extra=(), exact=False, alt_label=None):
         """Modal list of `rows` where the user ticks the songs to keep; returns the chosen rows in list order,
         or None when the dialog is cancelled. `preselect` is a set of track ids that start selected (all when empty,
         unless `exact`). `groups` ({track id: playlist name}) adds a Folder / playlist column, and `extra` more
-        columns as (heading, {track id: text}, width); `header` replaces the instruction line."""
+        columns as (heading, {track id: text}, width); `header` replaces the instruction line. `alt_label` adds a
+        secondary confirm button that sets `self._last_chooser_alt = True` when clicked."""
         extra = ([("Folder / playlist", groups, 190)] if groups else []) + list(extra)
         win = self._toplevel(title, "680x520" if len(extra) < 2 else "960x520")
         win.grab_set()
@@ -71,13 +72,19 @@ class Downloads:
             tv.see(keep[0])
         count = tk.StringVar()
         result = {"rows": None}
+        self._last_chooser_alt = False
+        alt_btn = None
 
         def update(_e=None):
+            state = "normal" if tv.selection() else "disabled"
             count.set(f"{len(tv.selection())} of {len(rows)} selected")
-            go.configure(state="normal" if tv.selection() else "disabled")
+            go.configure(state=state)
+            if alt_btn is not None:
+                alt_btn.configure(state=state)
 
-        def ok():
+        def ok(alt=False):
             sel = set(tv.selection())
+            self._last_chooser_alt = bool(alt)
             result["rows"] = [r for r in rows if str(r["id"]) in sel]
             win.destroy()
 
@@ -91,10 +98,14 @@ class Downloads:
         ttk.Button(bar, text="Cancel", width=9, command=win.destroy).pack(side="right")
         go = ttk.Button(bar, text="Download", width=12, style="Accent.TButton", command=ok)
         go.pack(side="right", padx=6)
+        if alt_label:
+            alt_btn = ttk.Button(bar, text=alt_label, width=max(12, len(alt_label) + 2),
+                                 command=lambda: ok(alt=True))
+            alt_btn.pack(side="right", padx=(0, 6))
         tv.bind("<<TreeviewSelect>>", update)
         win.bind("<Escape>", lambda e: win.destroy())
         update()
-        win.choose = dict(tree=tv, ok=ok)   # lets tests drive the dialog
+        win.choose = dict(tree=tv, ok=ok, alt=(lambda: ok(alt=True)) if alt_label else None)
         self._last_chooser = win
         self.wait_window(win)
         return result["rows"]
@@ -121,15 +132,17 @@ class Downloads:
             dl.download_missing(lib, dest, progress=job, failed_log=self.failed_log, rows=rows,
                                 on_count=job.count, cancel=job.cancel)), cancellable=True)
 
-    def _confirm_download(self, n, dest, folders=0):
+    def _confirm_download(self, n, dest, folders=0, loose=False):
         """Ask before downloading `n` songs; a big batch gets a stronger warning that defaults to No."""
         where = f"into {folders} folders (one per playlist) under\n{dest}" if folders else f"into\n{dest}"
+        note = ("\n\nLoose match is enabled: the first YouTube search result is accepted even if the title differs "
+                "slightly.") if loose else ""
         if n <= dl.LARGE_DOWNLOAD:
-            return messagebox.askyesno("Download", f"Download {n} selected track(s) as tagged mp3 {where}?")
+            return messagebox.askyesno("Download", f"Download {n} selected track(s) as tagged mp3 {where}?{note}")
         gb = n * 6 / 1024
         return messagebox.askyesno(
             "Large download",
-            f"This will download {n} songs {where}.\n\n"
+            f"This will download {n} songs {where}.{note}\n\n"
             f"That can take hours and roughly {gb:.0f} GB of disk space (about 6 MB per song). You can Cancel from the "
             f"status bar at any time; what has finished is kept and the rest can be resumed later.\n\nStart it?",
             icon="warning", default="no")
@@ -186,14 +199,19 @@ class Downloads:
             pre = [r["id"] for r in rows if r["id"] in ids]
             header += (f" {len(pre)} of them are in '{shown}' and start selected." if pre else
                        f" None of them is in '{shown}'; select the ones to try again.")
+        self._last_chooser_alt = False
         chosen = self.choose_tracks(rows, pre, title="Retry failed downloads", header=header, exact=bool(shown),
-                                    extra=[("Playlist", where, 180), ("Why it failed", why, 280)])
+                                    extra=[("Playlist", where, 180), ("Why it failed", why, 280)],
+                                    alt_label="Retry loose")
         if not chosen:
             return
+        loose = bool(getattr(self, "_last_chooser_alt", False))
         dest = self._ask_dest()
-        if not dest or not self._confirm_download(len(chosen), dest):
+        if not dest or not self._confirm_download(len(chosen), dest, loose=loose):
             return
         only = {r["id"] for r in chosen}
-        self.run_bg("Retrying downloads", lambda lib, job: "ok %d, still failing %d" % (
+        label = "Retrying downloads (loose)" if loose else "Retrying downloads"
+        self.run_bg(label, lambda lib, job: "ok %d, still failing %d" % (
             lambda r: (r[0], len(r[1])))(dl.retry_failed(lib, dest, self.failed_log, progress=job, on_count=job.count,
-                                                         cancel=job.cancel, only=only)), cancellable=True)
+                                                         cancel=job.cancel, only=only, strict_match=not loose)),
+                    cancellable=True)
