@@ -14,6 +14,7 @@ from rapidfuzz import fuzz
 from . import fingerprint
 from .dedupe import _digits, _duration_verdict
 from .normalize import clean_title, norm, split_filename, strip_video_id, track_key
+from .scan_config import get_scan_workers
 
 AUDIO_EXT = {".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav", ".wma", ".aac"}
 _YEAR_RE = re.compile(r"\b(\d{4})\b")
@@ -295,7 +296,7 @@ def _write_collision_report(lib, summary: dict) -> str | None:
 
 
 def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=None,
-                commit_every=COMMIT_EVERY_FILES, rescan=False) -> dict:
+                commit_every=COMMIT_EVERY_FILES, rescan=False, workers=None) -> dict:
     """Link audio files under root to library tracks. Unmatched files become local-only tracks.
     Skips files whose `local_path` is already indexed unless `rescan=True` (fast incremental scans
     for 500GB+ libraries) and reads new files' tags in parallel.
@@ -358,7 +359,9 @@ def scan_folder(lib, root, fuzzy=90, add_orphans=True, on_count=None, cancel=Non
             summary["cancelled"] = True
         return summary.get("cancelled", False)
 
-    workers = min(8, (os.cpu_count() or 4) * 2)
+    if workers is None:
+        workers = get_scan_workers(lib)
+    workers = max(1, min(8, int(workers)))
     try:
         loose = []
         total = len(files)

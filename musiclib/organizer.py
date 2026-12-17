@@ -2,7 +2,13 @@
 import os
 import re
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from .scan_config import get_scan_workers
+
+_SCAN_CHUNK = 256
+_PARALLEL_THRESHOLD = 32
 
 LAYOUTS = {
     "artist_album_year": "Artist / Album (Year)",
@@ -118,7 +124,13 @@ def _unique_dest(desired: Path, reserved: set[str]) -> Path:
         n += 1
 
 
-def plan_organize(lib, dest_root, layout: str = "artist_album_year", rows=None) -> tuple[list[dict], dict]:
+def plan_organize(
+    lib,
+    dest_root,
+    layout: str = "artist_album_year",
+    rows=None,
+    workers: int | None = None,
+) -> tuple[list[dict], dict]:
     """Compute file moves without touching disk or DB.
 
     Returns (moves, stats) where each move is:
@@ -126,23 +138,43 @@ def plan_organize(lib, dest_root, layout: str = "artist_album_year", rows=None) 
     """
     dest_root = Path(dest_root).resolve()
     if rows is None:
-        rows = lib.tracks(local=True)
+        rows = list(lib.tracks(local=True))
+    else:
+        rows = list(rows)
+
+    def _resolve_item(r):
+        local_path = _row_get(r, "local_path")
+        if not local_path:
+            return None
+        src = Path(local_path)
+        if not src.is_file():
+            return (r, src, None, None, None)
+        artist, album, year = _track_meta(r, src)
+        return (r, src, artist, album, year)
+
+    resolved = []
+    if workers is None:
+        workers = get_scan_workers(lib)
+    if workers > 1 and len(rows) >= _PARALLEL_THRESHOLD:
+        with ThreadPoolExecutor(max_workers=min(int(workers), 8)) as ex:
+            for start in range(0, len(rows), _SCAN_CHUNK):
+                resolved.extend(ex.map(_resolve_item, rows[start:start + _SCAN_CHUNK]))
+    else:
+        resolved = [_resolve_item(r) for r in rows]
 
     moves = []
     reserved = set()
     stats = {"total": 0, "to_move": 0, "already_ok": 0, "missing": 0}
 
-    for r in rows:
-        local_path = _row_get(r, "local_path")
-        if not local_path:
+    for item in resolved:
+        if item is None:
             continue
+        r, src, artist, album, year = item
         stats["total"] += 1
-        src = Path(local_path)
-        if not src.is_file():
+        if artist is None:
             stats["missing"] += 1
             continue
 
-        artist, album, year = _track_meta(r, src)
         rel_dir = target_relative_dir(artist, album, year, layout=layout)
         desired = (dest_root / rel_dir / src.name) if str(rel_dir) != "." else (dest_root / src.name)
 

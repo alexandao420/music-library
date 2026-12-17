@@ -10,11 +10,16 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import backup, fingerprint, normalize, organizer, tag_lookup, tags
+from .scan_config import get_scan_workers
 from . import log as _log
 _logger = _log.get_logger(__name__)
+
+_SCAN_CHUNK = 256
+_PARALLEL_THRESHOLD = 32
 
 ACOUSTID_URL = "https://api.acoustid.org/v2/lookup"
 USER_AGENT = "MusicLibrary/1.0 (https://github.com/alexandao420/MusicLibrary)"
@@ -717,6 +722,13 @@ def auto_fix_tracks(
     }
 
 
+def _read_sync_row(row):
+    lp = row["local_path"]
+    if not Path(lp).is_file():
+        return row, None
+    return row, _read_file_tags(lp)
+
+
 def sync_db_tags_from_files(
     lib,
     rows=None,
@@ -726,6 +738,7 @@ def sync_db_tags_from_files(
     on_count=None,
     cancel=None,
     pause=None,
+    workers: int | None = None,
 ) -> dict:
     """Populate empty DB metadata columns (album, year, genre, track_number) from local audio file tags."""
     cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
@@ -755,20 +768,20 @@ def sync_db_tags_from_files(
                 lib.conn.execute(f"UPDATE tracks SET {set_sql} WHERE id=?", (*upd.values(), tid))
         batch_sql.clear()
 
-    for idx, row in enumerate(todo):
+    def _wait_if_paused():
         while pause is not None and pause.is_set():
             if cancel is not None and cancel.is_set():
-                break
+                return False
             time.sleep(0.05)
-        if cancel is not None and cancel.is_set():
-            break
+        return not (cancel is not None and cancel.is_set())
+
+    def _apply_row(idx, row, ft):
+        nonlocal checked, updated
         if on_count:
             on_count(idx, total)
-        lp = row["local_path"]
         checked += 1
-        if not Path(lp).is_file():
-            continue
-        ft = _read_file_tags(lp)
+        if ft is None:
+            return
         upd = {}
         for c in target_cols:
             if not str(row.get(c) or "").strip() and ft.get(c):
@@ -780,6 +793,27 @@ def sync_db_tags_from_files(
                 _flush()
         if on_checked is not None:
             on_checked(int(row["id"]))
+
+    if workers is None:
+        workers = get_scan_workers(lib)
+    if workers > 1 and total >= _PARALLEL_THRESHOLD:
+        idx = 0
+        with ThreadPoolExecutor(max_workers=min(int(workers), 8)) as ex:
+            for start in range(0, total, _SCAN_CHUNK):
+                if not _wait_if_paused():
+                    break
+                chunk = todo[start:start + _SCAN_CHUNK]
+                for row, ft in ex.map(_read_sync_row, chunk):
+                    if cancel is not None and cancel.is_set():
+                        break
+                    _apply_row(idx, row, ft)
+                    idx += 1
+    else:
+        for idx, row in enumerate(todo):
+            if not _wait_if_paused():
+                break
+            _, ft = _read_sync_row(row)
+            _apply_row(idx, row, ft)
 
     _flush()
     return {

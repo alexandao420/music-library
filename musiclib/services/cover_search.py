@@ -5,11 +5,12 @@ from collections.abc import Callable
 import concurrent.futures
 import hashlib
 import io
-import os
+import time
 from pathlib import Path
 from typing import Any
 
 from .. import log, tags
+from ..scan_config import get_scan_workers
 
 logger = log.get_logger(__name__)
 
@@ -97,6 +98,8 @@ def index_cover_hashes(
     force: bool = False,
     on_count: Callable[[int, int], Any] | None = None,
     cancel: Any = None,
+    pause: Any = None,
+    workers: int | None = None,
 ) -> dict[str, Any]:
     """Index `cover_hash` and `cover_dhash` for local tracks in parallel batches."""
     if rows is not None:
@@ -124,7 +127,9 @@ def index_cover_hashes(
             on_count(0, 0)
         return {"checked": 0, "with_cover": 0, "no_cover": 0, "cancelled": False}
 
-    workers = min(8, (os.cpu_count() or 4) * 2)
+    if workers is None:
+        workers = get_scan_workers(lib)
+    workers = max(1, min(8, int(workers)))
     checked = 0
     with_cover = 0
     no_cover = 0
@@ -142,13 +147,20 @@ def index_cover_hashes(
 
     chunk = 100
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        def _wait():
+            while pause is not None and pause.is_set():
+                if cancel is not None and cancel.is_set():
+                    return False
+                time.sleep(0.05)
+            return not (cancel is not None and cancel.is_set())
+
         for i in range(0, total, chunk):
-            if cancel is not None and cancel.is_set():
+            if not _wait():
                 break
             part = todo[i : i + chunk]
             paths = [lp for _tid, lp in part]
             for (tid, _lp), (sha, dhash) in zip(part, pool.map(_read_hashes_for_path, paths)):
-                if cancel is not None and cancel.is_set():
+                if not _wait():
                     break
                 pending_updates.append((sha, dhash, tid))
                 checked += 1

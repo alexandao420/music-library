@@ -1,8 +1,14 @@
 """Scan local library files for corrupt, empty, unreadable, or missing audio files."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import time
+
+from .scan_config import get_scan_workers
+
+_SCAN_CHUNK = 256
+_PARALLEL_THRESHOLD = 32
 
 
 def inspect_audio_file(path: str | Path) -> str | None:
@@ -38,6 +44,12 @@ def inspect_audio_file(path: str | Path) -> str | None:
     return None
 
 
+def _inspect_row(r):
+    path = r["local_path"]
+    reason = inspect_audio_file(path)
+    return r, path, reason
+
+
 def scan_invalid_files(
     lib,
     *,
@@ -48,6 +60,7 @@ def scan_invalid_files(
     on_checked=None,
     cancel=None,
     pause=None,
+    workers: int | None = None,
 ) -> list[dict]:
     """Scan local tracks in `lib` and return/stream invalid file records."""
     rows = lib.conn.execute(
@@ -63,16 +76,8 @@ def scan_invalid_files(
     last_report = time.monotonic()
     last_yield = last_report
 
-    for idx, r in enumerate(rows, 1):
-        while pause is not None and pause.is_set():
-            if cancel is not None and cancel.is_set():
-                break
-            time.sleep(0.05)
-        if cancel is not None and cancel.is_set():
-            break
-
-        path = r["local_path"]
-        reason = inspect_audio_file(path)
+    def _handle_result(idx, r, path, reason):
+        nonlocal last_report, last_yield
         if reason and (include_missing or reason != "Missing on disk"):
             try:
                 size = Path(path).stat().st_size if Path(path).is_file() else 0
@@ -99,5 +104,33 @@ def scan_invalid_files(
         if now - last_yield >= 0.02:
             time.sleep(0.002)
             last_yield = time.monotonic()
+
+    def _wait_if_paused():
+        while pause is not None and pause.is_set():
+            if cancel is not None and cancel.is_set():
+                return False
+            time.sleep(0.05)
+        return not (cancel is not None and cancel.is_set())
+
+    if workers is None:
+        workers = get_scan_workers(lib)
+    if workers > 1 and total >= _PARALLEL_THRESHOLD:
+        idx = 0
+        with ThreadPoolExecutor(max_workers=min(int(workers), 8)) as ex:
+            for start in range(0, total, _SCAN_CHUNK):
+                if not _wait_if_paused():
+                    break
+                chunk = rows[start:start + _SCAN_CHUNK]
+                for r, path, reason in ex.map(_inspect_row, chunk):
+                    idx += 1
+                    _handle_result(idx, r, path, reason)
+                    if cancel is not None and cancel.is_set():
+                        break
+    else:
+        for idx, r in enumerate(rows, 1):
+            if not _wait_if_paused():
+                break
+            _, path, reason = _inspect_row(r)
+            _handle_result(idx, r, path, reason)
 
     return invalid
