@@ -90,13 +90,21 @@ def clean_title(artist: str, title: str) -> str:
     return title
 
 
+_TRACK_PREFIX = re.compile(r"^\d{1,2}\s*(?:\.\s*|-\s+)")
+
+
 def split_filename(stem: str):
-    """'Artist - Title [video id]' -> (artist, title); no dash -> ('', stem)."""
+    """'Artist - Title [video id]' -> (artist, title), ignoring leading track numbers like '01 - ' or '01. '."""
     stem = strip_video_id(stem)
     if " - " in stem:
-        artist, title = stem.split(" - ", 1)
-        return artist.strip(), title.strip()
-    return "", stem.strip()
+        parts = [p.strip() for p in stem.split(" - ")]
+        if len(parts) >= 3 and parts[0].isdigit() and len(parts[0]) <= 2:
+            return parts[1], " - ".join(parts[2:])
+        if len(parts) == 2 and parts[0].isdigit() and len(parts[0]) <= 2:
+            return "", parts[1]
+        artist = _TRACK_PREFIX.sub("", parts[0], count=1).strip()
+        return artist, " - ".join(parts[1:])
+    return "", _TRACK_PREFIX.sub("", stem, count=1).strip() or stem.strip()
 
 
 def safe_filename(text: str) -> str:
