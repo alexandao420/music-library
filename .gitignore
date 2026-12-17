@@ -50,3 +50,5 @@ backups/
 *.log
 musiclib.log*
 *.tmp
+
+last_import_collisions.txt

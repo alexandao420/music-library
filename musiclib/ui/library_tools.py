@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .. import backup
 from .. import dedupe as dd
-from .. import files, importers, stats, tag_lookup, tags, tool_history
+from .. import files, importers, stats, tags, tool_history
 from .common import FILE_CHECK_EVERY, _fmt, _import_summary
 from . import table_copy
 from .tree_sort import enable_tree_sorting
@@ -577,68 +577,21 @@ class LibraryTools:
         return self._fix_tags_dialog
 
     def autofill_tags(self, rows=None):
-        sel = [r for r in (rows if rows is not None else self._selected_rows()) if r["local_path"]]
-        if sel:
-            use_sel = messagebox.askyesnocancel(
-                "Auto-fill tags & covers",
-                f"Look up missing album, year, genre and cover art online for the {len(sel)} selected song(s)?\n\n"
-                "Yes = Selected songs only\nNo = All local songs missing tags\nCancel = Abort",
-            )
-            if use_sel is None:
-                return
-            target_rows = sel if use_sel else None
-        else:
-            if not messagebox.askyesno(
-                "Auto-fill tags & covers",
-                "Look up missing album, year, genre and cover art online for local songs missing tags?\n"
-                "(Existing tags and covers are kept; a database backup will be created first.)",
-            ):
-                return
-            target_rows = None
+        from .autofill_dialog import AutofillDialog
 
-        base_rows = target_rows if target_rows is not None else self.lib.tracks(local=True)
-        unseen_rows = tool_history.filter_unseen(self.lib, "autofill_tags", base_rows)
-        if not unseen_rows and base_rows:
-            if messagebox.askyesno(
-                "Auto-fill tags & covers",
-                "All selected tracks were already checked by Auto-fill before.\n"
-                "Reset history and check them again?",
-            ):
-                tool_history.clear_history(self.lib, "autofill_tags")
-                unseen_rows = base_rows
-            else:
-                return
+        existing = getattr(self, "_autofill_dialog", None)
+        if existing is not None and existing.win.winfo_exists():
+            if existing._busy or rows is None:
+                existing.bring_to_front()
+                return existing
+            existing._on_close()
 
-        def work(lib, job):
-            checked_buf = []
-
-            def flush():
-                if checked_buf:
-                    tool_history.mark_many(lib, "autofill_tags", checked_buf)
-                    checked_buf.clear()
-
-            def on_checked(tid):
-                checked_buf.append(tid)
-                if len(checked_buf) >= 20:
-                    flush()
-
-            try:
-                res = tag_lookup.autofill_library_tags(
-                    lib,
-                    rows=unseen_rows,
-                    overwrite=False,
-                    fetch_cover=True,
-                    progress=job,
-                    on_count=job.count,
-                    cancel=job.cancel,
-                    pause=job.pause,
-                    on_checked=on_checked,
-                )
-            finally:
-                flush()
-            return tag_lookup.format_autofill_summary(res)
-
-        self.run_bg("Auto-filling tags & covers", work, cancellable=True)
+        explicit_rows = rows is not None
+        pool = [r for r in (rows if explicit_rows else self._selected_rows()) if r["local_path"]]
+        if not self.lib.tracks(local=True):
+            return messagebox.showinfo("Auto-fill tags & covers", "No local files in library yet.")
+        self._autofill_dialog = AutofillDialog(self, pool, explicit_rows=explicit_rows)
+        return self._autofill_dialog
 
     def remove_from_library(self, rows=None):
         rows = rows if rows is not None else self._selected_rows()
