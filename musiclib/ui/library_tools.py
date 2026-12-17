@@ -559,6 +559,24 @@ class LibraryTools:
         else:
             self._set_bg_fix_button(False)
 
+    def _set_bg_autofill_button(self, visible, label="Show Auto-fill"):
+        btn = getattr(self, "_bg_autofill_btn", None)
+        if btn is None:
+            return
+        if visible:
+            btn.configure(text=label)
+            if not btn.winfo_ismapped():
+                btn.pack(side="right", padx=(6, 6), pady=1)
+        else:
+            btn.pack_forget()
+
+    def _show_bg_autofill_dialog(self):
+        dlg = getattr(self, "_autofill_dialog", None)
+        if dlg is not None and dlg.win.winfo_exists():
+            dlg.bring_to_front()
+        else:
+            self._set_bg_autofill_button(False)
+
     def fix_tags_and_names(self, rows=None):
         from .fix_tags_dialog import FixTagsDialog
 

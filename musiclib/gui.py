@@ -127,6 +127,9 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self._bg_fix_btn = ttk.Button(
             statusbar, text="Show Tag Fixer", style="Side.TButton", command=self._show_bg_fix_dialog
         )
+        self._bg_autofill_btn = ttk.Button(
+            statusbar, text="Show Auto-fill", style="Side.TButton", command=self._show_bg_autofill_dialog
+        )
         # progress of the running background task; only packed while one is running
         self.progress_box = ttk.Frame(statusbar, style="Status.TFrame")
         self.progress_text = tk.StringVar()

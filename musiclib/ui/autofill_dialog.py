@@ -158,6 +158,8 @@ class AutofillDialog:
 
     def bring_to_front(self):
         self._background = False
+        if hasattr(self.app, "_set_bg_autofill_button"):
+            self.app._set_bg_autofill_button(False)
         try:
             self.win.deiconify()
             self.win.lift()
@@ -522,6 +524,9 @@ class AutofillDialog:
             if app_status is not None and hasattr(app_status, "set"):
                 state = "paused" if self._pause.is_set() else f"{pct}%"
                 app_status.set(f"Auto-fill (background): {done}/{total} ({state}) — updated {self._live['updated']}")
+            if hasattr(self.app, "_set_bg_autofill_button"):
+                btn_label = "Show Auto-fill (paused)" if self._pause.is_set() else f"Show Auto-fill ({pct}%)"
+                self.app._set_bg_autofill_button(True, label=btn_label)
 
         if self._last_summary is not None:
             self._finish(self._last_summary)
@@ -550,6 +555,8 @@ class AutofillDialog:
                     f"Auto-fill {verb}: updated {res.get('updated', 0)}, covers {res.get('covers', 0)}, "
                     f"not found {res.get('not_found', 0)}"
                 )
+        if self._background and hasattr(self.app, "_set_bg_autofill_button"):
+            self.app._set_bg_autofill_button(True, label="Show Auto-fill (done)")
         self._background = False
         self._refresh_preview()
         refresh = getattr(self.app, "refresh", None)
@@ -567,10 +574,12 @@ class AutofillDialog:
             self.win.withdraw()
         except Exception:
             pass
+        if hasattr(self.app, "_set_bg_autofill_button"):
+            self.app._set_bg_autofill_button(True, label="Show Auto-fill (running)")
         app_status = getattr(self.app, "status", None)
         if app_status is not None and hasattr(app_status, "set"):
             done, total = self._last_count
-            app_status.set(f"Auto-fill running in background ({done}/{total}) — reopen from Library menu to view.")
+            app_status.set(f"Auto-fill running in background ({done}/{total}) — click 'Show Auto-fill' to reopen.")
 
     def _on_pause_toggle(self):
         if not self._busy:
@@ -601,6 +610,9 @@ class AutofillDialog:
                 return
             self._cancel.set()
             self._pause.clear()
+        self._background = False
+        if hasattr(self.app, "_set_bg_autofill_button"):
+            self.app._set_bg_autofill_button(False)
         if self._poll_id is not None:
             try:
                 self.win.after_cancel(self._poll_id)
