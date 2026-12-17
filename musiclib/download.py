@@ -336,7 +336,7 @@ def _download_rows(lib, rows, dest, workers, failed_log, progress, cookies_from_
                 ok += 1
                 progress(f"[ok] {r['artist']} - {r['title']}")
             except Exception as e:  # keep going; report at the end
-                failed.append({"artist": r["artist"], "title": r["title"], "error": str(e)[:200]})
+                failed.append({"artist": r["artist"], "title": r["title"], "error": str(e)[:500]})
                 progress(f"[fail] {r['artist']} - {r['title']}: {str(e)[:80]}")
             if on_count:
                 on_count(ok + len(failed), len(rows))
