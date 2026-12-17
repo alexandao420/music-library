@@ -224,7 +224,7 @@ def _compute_fp(path: str | Path) -> list[int] | None:
 
 def compare_audio_files(path_a: str | Path, path_b: str | Path, *,
                         fp_a: str | None = None, dur_a: float | None = None,
-                        dur_b: float | None = None, threshold: float = 0.85):
+                        dur_b: float | None = None, threshold: float = 0.90):
     """Compare two audio files on disk.
 
     Returns (verdict, similarity, fp_a_encoded, fp_b_encoded) where verdict is 'same' or 'different'.

@@ -193,6 +193,7 @@ def open_tag_editor(app, rows):
                     r0, c0 = conflicts[0]
                     new_artist = updates.get("artist", r0["artist"] or "")
                     new_title = updates.get("title", r0["title"] or "")
+                    sim = None
                     if not c0["local_path"] or files.file_gone(c0["local_path"]):
                         audio_line = "Audio comparison: Existing track has no local file (playlist-only)."
                     elif not r0["local_path"] or not Path(r0["local_path"]).exists():
@@ -205,6 +206,7 @@ def open_tag_editor(app, rows):
                                 fp_a=c0["fingerprint"] if "fingerprint" in c0.keys() else None,
                                 dur_a=c0["duration"] if "duration" in c0.keys() else None,
                                 dur_b=r0["duration"] if "duration" in r0.keys() else None,
+                                threshold=0.90,
                             )
                             if verdict == "same":
                                 pct = f" ({sim:.0%} match)" if sim is not None else " (identical file)"
@@ -216,23 +218,33 @@ def open_tag_editor(app, rows):
                         except Exception as exc:
                             _logger.debug("Audio comparison failed in tag_editor", exc_info=True)
                             audio_line = f"Audio comparison failed ({exc})."
-                    existing_name = Path(c0["local_path"]).name if c0["local_path"] else "no file"
-                    choice = messagebox.askyesnocancel(
-                        "Duplicate track",
-                        f"'{new_artist} - {new_title}' already exists in your library.\n"
-                        f"Existing file: {existing_name}\n"
-                        f"{audio_line}\n\n"
-                        "Yes: Merge into the existing track\n"
-                        "No: Save separately as '[Alt N]'\n"
-                        "Cancel: Go back and edit the title",
-                        parent=win,
-                    )
-                    if choice is None:
-                        return
-                    if choice:
-                        merge_on_conflict = True
+                    can_offer_merge = sim is not None and sim > 0.90
+                    if can_offer_merge:
+                        existing_name = Path(c0["local_path"]).name if c0["local_path"] else "no file"
+                        choice = messagebox.askyesnocancel(
+                            "Duplicate track",
+                            f"'{new_artist} - {new_title}' already exists in your library.\n"
+                            f"Existing file: {existing_name}\n"
+                            f"{audio_line}\n\n"
+                            "Yes: Merge into the existing track\n"
+                            "No (default): Save separately as '[Alt N]'\n"
+                            "Cancel: Go back and edit the title",
+                            default="no",
+                            parent=win,
+                        )
+                        if choice is None:
+                            return
+                        if choice:
+                            merge_on_conflict = True
+                        else:
+                            updates["title"] = files.next_alt_title(app.lib, new_artist, new_title)
                     else:
-                        updates["title"] = files.next_alt_title(app.lib, new_artist, new_title)
+                        alt_title = files.next_alt_title(app.lib, new_artist, new_title)
+                        updates["title"] = alt_title
+                        if hasattr(app, "status"):
+                            app.status.set(
+                                f"Saved separately as '{alt_title}' (audio similarity <= 90% — merge disabled)."
+                            )
                 else:
                     prompt = (
                         f"{len(conflicts)} track(s) already exist in your library under the new artist/title.\n\n"
