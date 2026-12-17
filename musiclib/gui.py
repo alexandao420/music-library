@@ -310,6 +310,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         # 1. Search & diagnostics
         m.add_command(label="Search library...", accelerator="Ctrl+F", command=self.open_search_dialog)
         m.add_command(label="Match & effectiveness report...", command=self.open_match_report)
+        m.add_command(label="Scan performance (HDD / SSD)...", command=self.scan_performance)
         m.add_separator()
         # 2. Backup, linking & file integrity
         m.add_command(label="Backup database now...", command=self.backup_db)

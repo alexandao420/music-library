@@ -513,6 +513,9 @@ class LibraryTools:
             self.run_bg("Writing tags", lambda lib, job: "Tagged %d file(s)." % len(
                 tags.tag_library(lib, pl, apply=True, progress=job, on_count=job.count, cancel=job.cancel)[1]),
                 cancellable=True)
+    def scan_performance(self):
+        from .scan_perf_dialog import open_scan_perf_dialog
+        open_scan_perf_dialog(self)
 
     def show_stats(self):
         out = Path(tempfile.gettempdir()) / "musiclib_dashboard.html"
