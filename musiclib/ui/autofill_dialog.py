@@ -160,6 +160,11 @@ class AutofillDialog:
         self._background = False
         if hasattr(self.app, "_set_bg_autofill_button"):
             self.app._set_bg_autofill_button(False)
+        app_status = getattr(self.app, "status", None)
+        if app_status is not None and hasattr(app_status, "get") and hasattr(app_status, "set"):
+            cur = str(app_status.get() or "")
+            if cur.startswith("Auto-fill (background):") or cur.startswith("Auto-fill running in background"):
+                app_status.set("")
         try:
             self.win.deiconify()
             self.win.lift()
