@@ -327,8 +327,45 @@ class FixTagsDialog:
         if self._busy:
             return
         n = tool_history.clear_history(self.app.lib, "fix_tags")
+        self._clear_all_resume_cursors()
         self._refresh_pending_label()
         self.status_var.set(f"Cleared history for {n} track(s). All {len(self.rows)} tracks are pending again.")
+
+    @staticmethod
+    def _resume_key(scope: str) -> str:
+        return "fix_tags_resume:" + scope.strip().lower().replace(" ", "_")
+
+    def _clear_all_resume_cursors(self):
+        for sc in ("Unchecked only", "Unverified only", "Unmatched only", "Matched only", "All tracks"):
+            self.app.lib.set_setting(self._resume_key(sc), None)
+
+    def _apply_resume_cursor(self, rows: list, scope: str, title: str):
+        raw = self.app.lib.get_setting(self._resume_key(scope), "") or ""
+        try:
+            last_id = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return rows
+        ids = [int(r["id"]) for r in rows]
+        if last_id not in ids:
+            return rows
+        remaining = rows[ids.index(last_id) + 1 :]
+        if not remaining:
+            return rows
+        choice = messagebox.askyesnocancel(
+            title,
+            f"A previous run stopped partway through '{scope}'.\n\n"
+            f"Resume from where you stopped ({len(remaining)} of {len(rows)} remaining)?\n\n"
+            "Yes = Resume\n"
+            "No = Start from the beginning\n"
+            "Cancel = Abort",
+            parent=self.win,
+        )
+        if choice is None:
+            return None
+        if choice:
+            return remaining
+        self.app.lib.set_setting(self._resume_key(scope), None)
+        return rows
 
     def _toggle_pause(self):
         if not self._busy or self._pause is None:
@@ -389,6 +426,9 @@ class FixTagsDialog:
             rows = tool_history.filter_unmatched(self.app.lib, "fix_tags", rows)
         elif scope == "Matched only":
             rows = tool_history.filter_matched(self.app.lib, "fix_tags", rows)
+        rows = self._apply_resume_cursor(rows, scope, "Identify & fix tags")
+        if rows is None:
+            return
         lim_txt = self.limit_var.get().strip()
         if lim_txt.isdigit():
             rows = rows[: int(lim_txt)]
@@ -416,8 +456,11 @@ class FixTagsDialog:
 
         all_row_ids = {int(r["id"]) for r in self.rows}
 
+        resume_key = self._resume_key(scope)
+
         def worker():
             status_buf = []
+            last_rid = [None]
             wlib = Library(db_path)
             live_smap = tool_history.status_map(wlib, "fix_tags")
             counts = {
@@ -431,6 +474,8 @@ class FixTagsDialog:
                 if status_buf:
                     tool_history.mark_statuses(wlib, "fix_tags", status_buf)
                     status_buf.clear()
+                if last_rid[0] is not None:
+                    wlib.set_setting(resume_key, str(last_rid[0]))
 
             def _push_live_counts(total, seen, ver, unm):
                 if not self.win.winfo_exists():
@@ -482,8 +527,9 @@ class FixTagsDialog:
                         0,
                         lambda t=counts["total"], s=counts["seen"], v=counts["ver"], u=counts["unm"]: _push_live_counts(t, s, v, u),
                     )
+                last_rid[0] = rid
                 status_buf.append((tid, st))
-                if len(status_buf) >= 15:
+                if len(status_buf) >= 5 or pause.is_set() or cancel.is_set():
                     flush_checked()
 
             try:
@@ -503,6 +549,9 @@ class FixTagsDialog:
                 return
             finally:
                 try:
+                    if not cancel.is_set():
+                        last_rid[0] = None
+                        wlib.set_setting(resume_key, None)
                     flush_checked()
                 finally:
                     wlib.close()
@@ -553,6 +602,9 @@ class FixTagsDialog:
             rows = tool_history.filter_unmatched(self.app.lib, "fix_tags", rows)
         elif scope == "Matched only":
             rows = tool_history.filter_matched(self.app.lib, "fix_tags", rows)
+        rows = self._apply_resume_cursor(rows, scope, "Auto-fix all")
+        if rows is None:
+            return
         lim_txt = self.limit_var.get().strip()
         if lim_txt.isdigit():
             rows = rows[: int(lim_txt)]
@@ -591,8 +643,11 @@ class FixTagsDialog:
         db_path = self.app.db_path
         all_row_ids = {int(r["id"]) for r in self.rows}
 
+        resume_key = self._resume_key(scope)
+
         def worker():
             status_buf = []
+            last_rid = [None]
             fixed_count = [0]
             wlib = Library(db_path)
             live_smap = tool_history.status_map(wlib, "fix_tags")
@@ -607,6 +662,8 @@ class FixTagsDialog:
                 if status_buf:
                     tool_history.mark_statuses(wlib, "fix_tags", status_buf)
                     status_buf.clear()
+                if last_rid[0] is not None:
+                    wlib.set_setting(resume_key, str(last_rid[0]))
 
             def _push_live_counts(total, seen, ver, unm):
                 if not self.win.winfo_exists():
@@ -659,8 +716,9 @@ class FixTagsDialog:
                         0,
                         lambda t=counts["total"], s=counts["seen"], v=counts["ver"], u=counts["unm"]: _push_live_counts(t, s, v, u),
                     )
+                last_rid[0] = rid
                 status_buf.append((tid, st))
-                if len(status_buf) >= 15:
+                if len(status_buf) >= 5 or pause.is_set() or cancel.is_set():
                     flush_checked()
 
             try:
@@ -684,6 +742,9 @@ class FixTagsDialog:
                 return
             finally:
                 try:
+                    if not cancel.is_set():
+                        last_rid[0] = None
+                        wlib.set_setting(resume_key, None)
                     flush_checked()
                 finally:
                     wlib.close()
