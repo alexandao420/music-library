@@ -301,6 +301,7 @@ def autofill_library_tags(
     cancel=None,
     pause=None,
     on_checked=None,
+    on_event=None,
 ) -> dict:
     """Look up missing metadata & cover art online and save to both audio files and SQLite."""
     cols = {r["name"] for r in lib.conn.execute("PRAGMA table_info(tracks)")}
@@ -322,11 +323,11 @@ def autofill_library_tags(
                 candidates.append(r)
         rows = candidates
 
-    summary = {"checked": 0, "updated": 0, "covers": 0, "not_found": 0, "errors": 0, "cancelled": False}
+    summary = {"checked": 0, "updated": 0, "covers": 0, "not_found": 0, "errors": 0, "cancelled": False, "sources": {}}
     if not rows:
         return summary
 
-    db_path = getattr(lib, "db_path", None)
+    db_path = getattr(lib, "path", None) or getattr(lib, "db_path", None)
     if db_path:
         backup.backup_database(db_path, reason="pre-auto-tag")
 
@@ -359,6 +360,8 @@ def autofill_library_tags(
         meta = lookup_metadata(artist, title)
         if not meta:
             summary["not_found"] += 1
+            if on_event:
+                on_event({"status": "not_found", "artist": artist, "title": title, "source": "", "cover": False})
             continue
 
         cover_bytes = None
@@ -403,14 +406,21 @@ def autofill_library_tags(
                     except sqlite3.IntegrityError:
                         pass
 
+            src_name = str(meta.get("source") or "Online")
+            summary["sources"][src_name] = summary["sources"].get(src_name, 0) + 1
+            got_cover = "cover" in written
             if written or has_ext:
                 summary["updated"] += 1
                 if progress:
                     progress(f"[auto-tag] {new_artist} - {new_title}")
+            if on_event:
+                on_event({"status": "updated", "artist": new_artist, "title": new_title, "source": src_name, "cover": got_cover})
         except Exception as exc:
             summary["errors"] += 1
             if progress:
                 progress(f"[auto-tag fail] {path}: {exc}")
+            if on_event:
+                on_event({"status": "error", "artist": artist, "title": title, "source": str(meta.get("source") or ""), "cover": False, "error": str(exc)})
 
     return summary
 
