@@ -210,3 +210,130 @@ def read_cover(path):
 
 def has_cover(path):
     return read_cover(path) is not None
+
+
+def _easy_tag_str(f, *keys) -> str:
+    for k in keys:
+        vals = f.get(k)
+        if vals:
+            raw = vals[0]
+            if raw is not None:
+                return str(raw).strip()
+    return ""
+
+
+def read_metadata(path) -> dict[str, str]:
+    """Read artist, title, album, year, genre, and track_number tags from an audio file."""
+    out = {"artist": "", "title": "", "album": "", "year": "", "genre": "", "track_number": ""}
+    try:
+        import mutagen
+        import re
+
+        f = mutagen.File(str(path), easy=True)
+        if f is None or f.tags is None:
+            return out
+        out["artist"] = _easy_tag_str(f, "artist")
+        out["title"] = _easy_tag_str(f, "title")
+        out["album"] = _easy_tag_str(f, "album")
+        raw_date = _easy_tag_str(f, "date", "year")
+        m = re.search(r"\b(\d{4})\b", raw_date)
+        out["year"] = m.group(1) if m else raw_date
+        out["genre"] = _easy_tag_str(f, "genre")
+        out["track_number"] = _easy_tag_str(f, "tracknumber")
+    except Exception:
+        pass
+    return out
+
+
+def _write_cover_bytes(path: Path, cover_bytes: bytes, cover_mime: str = "image/jpeg") -> bool:
+    ext = path.suffix.lower()
+    if ext == ".mp3":
+        from mutagen.id3 import APIC, ID3, ID3NoHeaderError
+
+        try:
+            id3 = ID3(str(path))
+        except ID3NoHeaderError:
+            id3 = ID3()
+        id3.delall("APIC")
+        id3.add(APIC(encoding=3, mime=cover_mime or "image/jpeg", type=3, desc="Cover", data=cover_bytes))
+        id3.save(str(path), v2_version=3)
+        return True
+    if ext == ".flac":
+        from mutagen.flac import FLAC, Picture
+
+        flac = FLAC(str(path))
+        pic = Picture()
+        pic.type = 3
+        pic.mime = cover_mime or "image/jpeg"
+        pic.desc = "Cover"
+        pic.data = cover_bytes
+        flac.clear_pictures()
+        flac.add_picture(pic)
+        flac.save()
+        return True
+    if ext in (".m4a", ".mp4"):
+        from mutagen.mp4 import MP4, MP4Cover
+
+        mp4 = MP4(str(path))
+        fmt = MP4Cover.FORMAT_PNG if "png" in (cover_mime or "").lower() else MP4Cover.FORMAT_JPEG
+        mp4["covr"] = [MP4Cover(cover_bytes, imageformat=fmt)]
+        mp4.save()
+        return True
+    return False
+
+
+def write_full_tags(path, updates: dict, cover_bytes: bytes | None = None, cover_mime: str = "image/jpeg") -> list[str]:
+    """Write selected metadata fields and optional cover art into an audio file."""
+    import mutagen
+    from mutagen.easyid3 import EasyID3
+    from mutagen.id3 import ID3NoHeaderError
+
+    p = Path(path)
+    if not p.is_file():
+        return []
+
+    written: list[str] = []
+    field_map = (
+        ("artist", "artist"),
+        ("title", "title"),
+        ("album", "album"),
+        ("year", "date"),
+        ("genre", "genre"),
+        ("track_number", "tracknumber"),
+    )
+    meta_updates = {k: updates[k] for k, _ in field_map if k in updates}
+    if meta_updates:
+        if p.suffix.lower() == ".mp3":
+            try:
+                f = EasyID3(str(p))
+            except ID3NoHeaderError:
+                f = EasyID3()
+        else:
+            f = mutagen.File(str(p), easy=True)
+            if f is None:
+                return []
+            if f.tags is None:
+                try:
+                    f.add_tags()
+                except Exception:
+                    return []
+        for src_key, tag_key in field_map:
+            if src_key not in meta_updates:
+                continue
+            val = "" if meta_updates[src_key] is None else str(meta_updates[src_key]).strip()
+            if val:
+                f[tag_key] = val
+                written.append(src_key)
+            elif tag_key in f:
+                try:
+                    del f[tag_key]
+                    written.append(src_key)
+                except Exception:
+                    pass
+        if written:
+            f.save(str(p)) if isinstance(f, EasyID3) else f.save()
+
+    if cover_bytes:
+        if _write_cover_bytes(p, cover_bytes, cover_mime=cover_mime):
+            written.append("cover")
+    return written
