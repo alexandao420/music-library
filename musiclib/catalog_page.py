@@ -30,6 +30,7 @@ def _track_sort_key(r):
 
 META_FILTERS = (
     ("All tags", "all"),
+    ("Complete tags", "complete"),
     ("Missing any tag", "missing_any"),
     ("No artist", "no_artist"),
     ("No album", "no_album"),
@@ -47,6 +48,8 @@ def _track_matches(r, *, local_filter, metadata, genre_cf, year_filter, words):
     raw_year = str(_row_get(r, "year", "")).strip()
     raw_genre = str(_row_get(r, "genre", "")).strip()
 
+    if metadata == "complete" and not (raw_artist and raw_album and raw_year):
+        return False
     if metadata == "missing_any" and raw_artist and raw_album and raw_year:
         return False
     if metadata == "no_artist" and raw_artist:

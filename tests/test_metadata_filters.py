@@ -50,6 +50,13 @@ class TestMetadataFilters(unittest.TestCase):
         ]
 
     def test_missing_metadata_filters(self):
+        complete = build_artist_tree(self.tracks, metadata="complete")
+        complete_titles = [t["title"] for a in complete for t in a["tracks"]]
+        self.assertEqual(sorted(complete_titles), ["One More Time", "Sultans of Swing"])
+
+        complete_albums = build_album_list(self.tracks, metadata="complete")
+        self.assertEqual(sorted(a["album"] for a in complete_albums), ["Dire Straits", "Discovery"])
+
         any_missing = build_artist_tree(self.tracks, metadata="missing_any")
         titles = [t["title"] for a in any_missing for t in a["tracks"]]
         self.assertEqual(sorted(titles), ["Construção", "Eduardo e Mônica", "Mystery Track"])
