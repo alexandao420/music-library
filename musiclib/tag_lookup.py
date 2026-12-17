@@ -1,5 +1,6 @@
 """Auto-lookup missing track metadata and cover art from iTunes & MusicBrainz (no API keys required)."""
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -53,8 +54,57 @@ def _fetch_bytes(url: str, timeout: float = 6.0) -> bytes | None:
         return None
 
 
+_EDITION_NOISE_PATTERNS = [
+    re.compile(
+        r"\s*[\(\[]\s*(?:"
+        r"(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?|"
+        r"(?:\d{4}\s+)?(?:super\s+)?deluxe(?:\s+edition)?|"
+        r"(?:\d{4}\s+)?(?:expanded|special|collector'?s?|anniversary|limited|legacy)\s+edition|"
+        r"(?:\d{4}\s+)?(?:\d+(?:st|nd|rd|th)\s+)?anniversary(?:\s+(?:edition|remaster(?:ed)?|mix))?|"
+        r"(?:mono|stereo)(?:\s+mix|\s+version|\s+remaster(?:ed)?)?|"
+        r"radio\s+edit|single\s+version|album\s+version|bonus\s+track|"
+        r"original\s+(?:mix|version|recording|master)|"
+        r"official\s*(?:music\s*)?(?:video|audio|lyric\s*video|visualizer)|"
+        r"lyrics?|audio|hd|4k|hq|explicit|clean|320\s*kbps|mp3|flac|m4a"
+        r")\s*[\)\]]",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\s+[-–—]\s*(?:"
+        r"(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?|"
+        r"(?:\d{4}\s+)?(?:super\s+)?deluxe(?:\s+edition)?|"
+        r"(?:mono|stereo)(?:\s+mix|\s+version|\s+remaster(?:ed)?)?|"
+        r"radio\s+edit|single\s+version|album\s+version|bonus\s+track"
+        r")\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\s+(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+\d{4})?\s*$",
+        re.IGNORECASE,
+    ),
+]
+
+
+def strip_edition_noise(text: str) -> str:
+    """Remove remaster/edition qualifiers (e.g. '(2014 Remaster)', '- Remastered') without
+    stripping real song numbers like 'Part 2' or '1999'."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    s = raw
+    for pat in _EDITION_NOISE_PATTERNS:
+        s = pat.sub(" ", s)
+    s = re.sub(r"\s{2,}", " ", s).strip(" -–—")
+    return s or raw
+
+
+def _clean_lookup_title(title: str) -> str:
+    return strip_edition_noise(strip_collision_suffix(title))
+
+
 def _score_candidate(want_artist: str, want_title: str, got_artist: str, got_title: str) -> int:
-    want_title = strip_collision_suffix(want_title)
+    want_title = _clean_lookup_title(want_title)
+    got_title = _clean_lookup_title(got_title)
     want = f"{norm(want_artist)} {norm(want_title)}".strip()
     got = f"{norm(got_artist)} {norm(got_title)}".strip()
     if not want or not got:
@@ -65,7 +115,7 @@ def _score_candidate(want_artist: str, want_title: str, got_artist: str, got_tit
 
 
 def lookup_itunes(artist: str, title: str, timeout: float = 6.0) -> dict | None:
-    title = strip_collision_suffix(title)
+    title = _clean_lookup_title(title)
     if not norm(title):
         return None
     term = urllib.parse.quote(f"{artist} {title}".strip())
@@ -100,7 +150,7 @@ def lookup_itunes(artist: str, title: str, timeout: float = 6.0) -> dict | None:
 
 def lookup_musicbrainz(artist: str, title: str, timeout: float = 8.0) -> dict | None:
     global _last_mb_call
-    title = strip_collision_suffix(title)
+    title = _clean_lookup_title(title)
     if not norm(title):
         return None
     parts = [f'recording:"{title}"']
@@ -159,7 +209,7 @@ def lookup_metadata(artist: str, title: str, timeout: float = 6.0) -> dict | Non
     Does NOT cache None when a lookup raised a network/HTTP error (e.g. 429 rate-limit or timeout),
     so transient failures do not permanently mark tracks as unmatched during the session.
     """
-    title = strip_collision_suffix(title)
+    title = _clean_lookup_title(title)
     key = (norm(artist), norm(title))
     with _cache_lock:
         if key in _meta_cache:

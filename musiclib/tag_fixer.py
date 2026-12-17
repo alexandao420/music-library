@@ -46,6 +46,7 @@ def clean_text(text: str) -> str:
     for pat in _NOISE_PATTERNS:
         s = re.sub(pat, " ", s, flags=re.IGNORECASE)
     s = normalize.strip_video_id(s)
+    s = tag_lookup.strip_edition_noise(s)
     s = re.sub(r"\s{2,}", " ", s).strip(" -–—")
     return s
 
