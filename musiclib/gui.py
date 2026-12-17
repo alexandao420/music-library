@@ -330,8 +330,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_separator()
         # 5. Duplicates & cleanup
         m.add_command(label="Fingerprint local files", command=self.fingerprint_files)
-        m.add_command(label="Find duplicates (by name)", command=self.dedupe)
         m.add_command(label="Find duplicates (by audio fingerprint)", command=self.dedupe_audio)
+        m.add_command(label="Find duplicates (by name)", command=self.dedupe)
         m.add_command(label="Find songs with same cover art...", command=self.find_same_cover)
         m.add_command(label="Clean empty / cover-only folders...", command=self.clean_empty_folders)
         m.add_separator()

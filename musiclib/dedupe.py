@@ -106,12 +106,13 @@ def _score(r):
     return (r["local_path"] is not None, r["spotify_url"] is not None, r["youtube_url"] is not None, -r["id"])
 
 
-def merge_duplicates(lib, groups):
-    """Keep the richest track in each group (local file > urls); returns number removed."""
+def merge_duplicates(lib, groups, preferred_keep_ids=None):
+    """Keep the richest track in each group (or an explicit preferred ID if given); returns number removed."""
+    preferred = set(preferred_keep_ids) if preferred_keep_ids else set()
     removed = 0
     with lib.tx():
         for g in groups:
-            keep = max(g, key=_score)
+            keep = next((r for r in g if r["id"] in preferred), None) or max(g, key=_score)
             for r in g:
                 if r["id"] != keep["id"]:
                     lib.merge_tracks(keep["id"], r["id"])

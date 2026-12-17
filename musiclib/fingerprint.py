@@ -143,7 +143,7 @@ def fingerprint_library(lib, progress=None, limit=None, on_count=None, cancel=No
 
 def find_audio_duplicates(
     lib,
-    min_similarity=0.80,
+    min_similarity=0.90,
     window=3.0,
     on_count=None,
     on_group=None,
