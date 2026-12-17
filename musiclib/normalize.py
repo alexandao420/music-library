@@ -36,6 +36,31 @@ def has_words(folded: str, words) -> bool:
     return all(w in folded for w in words)
 
 
+_COLLISION_SUFFIX = re.compile(r"\s*\[(?:alt\s+)?\d+\]\s*$", re.IGNORECASE)
+
+
+def strip_collision_suffix(text: str) -> str:
+    """Remove trailing collision markers like '[Alt 1]' or '[1]' for online searches/scoring.
+
+    Do NOT call this from norm() or track_key(), which must keep collision suffixes so distinct
+    audios sharing artist/title stay separate in the database.
+    """
+    raw = (text or "").strip()
+    cleaned = _COLLISION_SUFFIX.sub("", raw).strip()
+    return cleaned or raw
+
+
+def preserve_collision_suffix(original: str, suggested: str) -> str:
+    """Keep a trailing '[Alt N]' / '[N]' marker from `original` on `suggested` if absent."""
+    m = _COLLISION_SUFFIX.search((original or "").strip())
+    sug = (suggested or "").strip()
+    if not m or not sug:
+        return sug
+    if _COLLISION_SUFFIX.search(sug):
+        return sug
+    return f"{sug} {m.group(0).strip()}"
+
+
 def track_key(artist: str, title: str) -> str:
     return f"{norm(artist)}|{norm(title)}"
 

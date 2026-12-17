@@ -11,7 +11,7 @@ from rapidfuzz import fuzz
 
 from . import backup, tags
 from .dedupe import _digits
-from .normalize import norm, split_filename, track_key
+from .normalize import norm, preserve_collision_suffix, split_filename, strip_collision_suffix, track_key
 from . import log as _log
 _logger = _log.get_logger(__name__)
 
@@ -44,6 +44,7 @@ def _fetch_bytes(url: str, timeout: float = 6.0) -> bytes | None:
 
 
 def _score_candidate(want_artist: str, want_title: str, got_artist: str, got_title: str) -> int:
+    want_title = strip_collision_suffix(want_title)
     want = f"{norm(want_artist)} {norm(want_title)}".strip()
     got = f"{norm(got_artist)} {norm(got_title)}".strip()
     if not want or not got:
@@ -54,6 +55,7 @@ def _score_candidate(want_artist: str, want_title: str, got_artist: str, got_tit
 
 
 def lookup_itunes(artist: str, title: str, timeout: float = 6.0) -> dict | None:
+    title = strip_collision_suffix(title)
     if not norm(title):
         return None
     term = urllib.parse.quote(f"{artist} {title}".strip())
@@ -88,6 +90,7 @@ def lookup_itunes(artist: str, title: str, timeout: float = 6.0) -> dict | None:
 
 def lookup_musicbrainz(artist: str, title: str, timeout: float = 8.0) -> dict | None:
     global _last_mb_call
+    title = strip_collision_suffix(title)
     if not norm(title):
         return None
     parts = [f'recording:"{title}"']
@@ -142,6 +145,7 @@ def lookup_musicbrainz(artist: str, title: str, timeout: float = 8.0) -> dict | 
 
 def lookup_metadata(artist: str, title: str, timeout: float = 6.0) -> dict | None:
     """Look up track metadata online using iTunes first, then MusicBrainz as fallback."""
+    title = strip_collision_suffix(title)
     key = (norm(artist), norm(title))
     with _cache_lock:
         if key in _meta_cache:
@@ -367,7 +371,9 @@ def autofill_library_tags(
                 summary["covers"] += 1
 
             new_artist = meta["artist"] if (overwrite or not _row_val(r, "artist")) and meta.get("artist") else _row_val(r, "artist")
-            new_title = meta["title"] if (overwrite or not _row_val(r, "title")) and meta.get("title") else _row_val(r, "title")
+            orig_title = _row_val(r, "title")
+            new_title = meta["title"] if (overwrite or not orig_title) and meta.get("title") else orig_title
+            new_title = preserve_collision_suffix(orig_title, new_title)
 
             if has_ext:
                 new_album = meta["album"] if (overwrite or not _row_val(r, "album")) and meta.get("album") else _row_val(r, "album")

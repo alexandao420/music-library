@@ -9,7 +9,7 @@ import sys
 
 from rapidfuzz import fuzz
 
-from .normalize import norm
+from .normalize import norm, strip_collision_suffix
 
 # Versions nobody wants unless the song title itself asks for them.
 _BAD_PHRASES = ("live", "cover", "slowed", "reverb", "sped up", "speed up", "nightcore", "karaoke", "8d",
@@ -25,7 +25,7 @@ def _has_phrase(text, phrase):
 
 def score_candidate(row, entry):
     """Higher is better. `row` has artist/title/duration, `entry` has title/duration/channel."""
-    artist, title = norm(row["artist"]), norm(row["title"])
+    artist, title = norm(row["artist"]), norm(strip_collision_suffix(row["title"]))
     e_title = norm(entry.get("title") or "")
     channel = norm(entry.get("channel") or entry.get("uploader") or "")
     want = f"{artist} {title}".strip()
@@ -89,7 +89,7 @@ _FEAT_TAIL = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
 
 def clean_query(artist: str, title: str) -> str:
     """Strip common release/video noise from artist + title for a broader fallback search."""
-    t = _NOISE_BRACKETS.sub("", str(title or ""))
+    t = strip_collision_suffix(_NOISE_BRACKETS.sub("", str(title or "")))
     t = _FEAT_TAIL.sub("", t).strip(" -–—")
     a = _FEAT_TAIL.sub("", str(artist or "")).strip(" -–—")
     return " ".join(f"{a} {t}".split())
@@ -115,7 +115,7 @@ def search_youtube(row, n=8, ydl_opts=None, *, query_override=None):
     """Top n search results (flat, no download). Falls back to yt-dlp CLI if the Python API returns empty."""
     import yt_dlp
 
-    query = (query_override if query_override is not None else f"{row['artist']} {row['title']}").strip()
+    query = (query_override if query_override is not None else f"{row['artist']} {strip_collision_suffix(row['title'])}").strip()
     if not query:
         return []
     count = max(int(n or 8), 5)

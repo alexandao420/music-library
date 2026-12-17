@@ -323,6 +323,9 @@ def plan_fixes(
             source = "Filename/Clean"
             score = 0.0
 
+        # Keep collision markers like '[Alt 2]' so distinct audios never get renamed/merged onto the base track.
+        suffix_source = cur_title if normalize.preserve_collision_suffix(cur_title, 'x') != 'x' else Path(local_path).stem
+        new_title = normalize.preserve_collision_suffix(suffix_source, new_title)
         new_name = _suggested_filename(new_artist, new_title, local_path)
         cur_p = Path(local_path)
         target_p = cur_p.with_name(new_name)
