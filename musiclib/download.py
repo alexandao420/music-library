@@ -117,10 +117,14 @@ def _fetch(row, dest, stem, attempt, embed_art, strict_match, audio_format="mp3"
     if fmt != "best":
         post.append({"key": "FFmpegExtractAudio", "preferredcodec": fmt, "preferredquality": qual})
     opts = {
-        "format": "bestaudio/best",
+        "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
         "outtmpl": str(dest / f"{stem}.%(ext)s"),
         "quiet": True, "noprogress": True, "no_warnings": True,
         "noplaylist": True,
+        "retries": 3,
+        "fragment_retries": 3,
+        "extractor_retries": 3,
+        "socket_timeout": 20,
     }
     if embed_art and fmt != "best":
         opts["writethumbnail"] = True
@@ -131,8 +135,27 @@ def _fetch(row, dest, stem, attempt, embed_art, strict_match, audio_format="mp3"
     if post:
         opts["postprocessors"] = post
     opts.update(cookie_opts)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        ydl.download([url])
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            ydl.download([url])
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "requested format is not available" in msg:
+            fallback_opts = dict(opts, format="best/ba/b")
+            try:
+                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
+                    ydl.download([url])
+                return
+            except Exception as exc2:
+                # If the saved YouTube URL itself has no playable formats, try searching for another upload
+                if row["youtube_url"]:
+                    alt_url = resolver.find_best_url(row, ydl_opts=cookie_opts)
+                    if alt_url and alt_url != url:
+                        with yt_dlp.YoutubeDL(opts) as ydl:
+                            ydl.download([alt_url])
+                        return
+                raise exc2
+        raise
 
 
 def download_track(row, dest: Path, cookies_from_browser=None, cookies_file=None, strategy=None,
@@ -206,6 +229,8 @@ def load_failed(failed_log):
 
 _REASONS = (  # (text in the error, what it means), first match wins
     ("HTTP Error 403", "YouTube refused the download (403); a newer yt-dlp usually fixes this"),
+    ("Requested format is not available", "YouTube format unavailable (try retrying or updating yt-dlp)"),
+    ("429", "YouTube rate limit (429); try again later"),
     ("confirm your age", "age-restricted video"),
     ("Private video", "private video"),
     ("not available", "the video is not available any more"),
