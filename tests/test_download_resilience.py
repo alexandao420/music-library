@@ -90,5 +90,17 @@ class TestDownloadResilience(unittest.TestCase):
         self.assertIn("format unavailable", download.failure_reason("Requested format is not available"))
 
 
+
+    def test_search_youtube_falls_back_to_cli_when_api_returns_empty(self):
+        fake_yt_dlp = mock.MagicMock()
+        fake_ydl = fake_yt_dlp.YoutubeDL.return_value.__enter__.return_value
+        fake_ydl.extract_info.return_value = {"entries": []}
+        cli_entries = [{"id": "vhKpWSphFpw", "title": "blink-182 - Fuck A Dog (Official Visualizer)"}]
+        with mock.patch.dict("sys.modules", {"yt_dlp": fake_yt_dlp}),              mock.patch.object(resolver, "_search_via_cli", return_value=cli_entries) as m_cli:
+            out = resolver.search_youtube({"artist": "blink-182", "title": "Fuck A Dog"}, n=3)
+        self.assertEqual(out, cli_entries)
+        m_cli.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,10 @@
 
 `rank_candidates` is pure (testable offline); `find_best_url` does the yt-dlp search.
 """
+import json
 import re
+import subprocess
+import sys
 
 from rapidfuzz import fuzz
 
@@ -92,19 +95,43 @@ def clean_query(artist: str, title: str) -> str:
     return " ".join(f"{a} {t}".split())
 
 
+def _search_via_cli(query, n):
+    """Fallback flat search via yt-dlp CLI so global user config (e.g. cookies/JS runtime) applies."""
+    cmd = [sys.executable, "-m", "yt_dlp", "--flat-playlist", "-J", "--no-warnings", f"ytsearch{n}:{query}"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    except Exception:
+        return []
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    try:
+        info = json.loads(proc.stdout) or {}
+    except Exception:
+        return []
+    return [e for e in (info.get("entries") or []) if e]
+
+
 def search_youtube(row, n=8, ydl_opts=None, *, query_override=None):
-    """Top n search results (flat, no download)."""
+    """Top n search results (flat, no download). Falls back to yt-dlp CLI if the Python API returns empty."""
     import yt_dlp
 
-    opts = {"extract_flat": True, "quiet": True, "skip_download": True, "no_warnings": True,
-            "ignoreerrors": True}
-    opts.update(ydl_opts or {})
     query = (query_override if query_override is not None else f"{row['artist']} {row['title']}").strip()
     if not query:
         return []
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"ytsearch{n}:{query}", download=False) or {}
-    return [e for e in (info.get("entries") or []) if e]
+    count = max(int(n or 8), 5)
+    opts = {"extract_flat": "in_playlist", "quiet": True, "skip_download": True, "no_warnings": True,
+            "ignoreerrors": True}
+    opts.update(ydl_opts or {})
+    entries = []
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{count}:{query}", download=False) or {}
+        entries = [e for e in (info.get("entries") or []) if e]
+    except Exception:
+        entries = []
+    if not entries:
+        entries = _search_via_cli(query, count)
+    return entries[:n] if n and len(entries) > n else entries
 
 
 def find_best_url(row, n=8, ydl_opts=None):

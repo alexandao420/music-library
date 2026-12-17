@@ -325,12 +325,36 @@ def _scrape_playlist_tracks_in_browser(playlist_url, total_tracks, errors=None):
         _record(f"Could not read the full public Spotify playlist in a browser: {first_line}")
         return []
 
-def _item_track(item_type, item_id, title, artist, seconds=None):
+def _item_track(item_type, item_id, title, artist, seconds=None, album=None, year=None, track_number=None):
     track = {"title": title, "artist": artist, "url": f"https://open.spotify.com/{item_type}/{item_id}"}
     # Length is optional: it only helps pick the right YouTube match and veto false duplicates.
     if isinstance(seconds, (int, float)) and seconds > 0:
         track["duration"] = float(seconds)
+    if album:
+        track["album"] = str(album).strip()
+    if year:
+        track["year"] = str(year).strip()
+    if track_number not in (None, ""):
+        track["track_number"] = str(track_number).strip()
     return track
+
+
+def _album_year(album):
+    """Extract a 4-digit release year from Spotify's album metadata if available."""
+    date = album.get("date")
+    if isinstance(date, dict):
+        yr = date.get("year")
+        if yr:
+            return str(yr)[:4]
+        iso = date.get("isoString") or ""
+        if len(iso) >= 4 and iso[:4].isdigit():
+            return iso[:4]
+    elif isinstance(date, (str, int)):
+        s = str(date).strip()
+        if len(s) >= 4 and s[:4].isdigit():
+            return s[:4]
+    rel = str(album.get("release_date") or "").strip()
+    return rel[:4] if len(rel) >= 4 and rel[:4].isdigit() else ""
 
 
 def _parse_item(item):
@@ -373,15 +397,28 @@ def _parse_item(item):
         return None
     td = data.get("trackDuration")
     ms = td.get("totalMilliseconds") if isinstance(td, dict) else None
-    return _item_track(item_type, item_id, title, artist, ms / 1000.0 if isinstance(ms, (int, float)) else None)
+    alb = (data.get("albumOfTrack") or {}).get("name") if isinstance(data.get("albumOfTrack"), dict) else None
+    tnum = data.get("trackNumber") or data.get("track_number")
+    return _item_track(
+        item_type, item_id, title, artist,
+        ms / 1000.0 if isinstance(ms, (int, float)) else None,
+        album=alb or None,
+        track_number=tnum,
+    )
 
 
-def _parse_album_item(item, fallback_artist=""):
+def _parse_album_item(item, fallback_artist="", album_name="", album_year="", track_number=None):
     """Parse one track entry from a Spotify album's tracksV2 / tracks list."""
     parsed = _parse_item(item)
     if parsed:
         if not parsed.get("artist") and fallback_artist:
             parsed["artist"] = fallback_artist
+        if album_name and not parsed.get("album"):
+            parsed["album"] = album_name
+        if album_year and not parsed.get("year"):
+            parsed["year"] = album_year
+        if track_number not in (None, "") and not parsed.get("track_number"):
+            parsed["track_number"] = str(track_number)
         return parsed
 
     t = item.get("track") if isinstance(item.get("track"), dict) else item
@@ -399,7 +436,14 @@ def _parse_album_item(item, fallback_artist=""):
     ).strip() or fallback_artist
     dur = t.get("duration") or t.get("trackDuration") or {}
     ms = dur.get("totalMilliseconds") if isinstance(dur, dict) else None
-    return _item_track(item_type, item_id, title, artist, ms / 1000.0 if isinstance(ms, (int, float)) else None)
+    tnum = t.get("trackNumber") or t.get("track_number") or item.get("trackNumber") or track_number
+    return _item_track(
+        item_type, item_id, title, artist,
+        ms / 1000.0 if isinstance(ms, (int, float)) else None,
+        album=album_name or None,
+        year=album_year or None,
+        track_number=tnum,
+    )
 
 
 def scrape_playlist_tracks(playlist_url):
@@ -430,8 +474,12 @@ def scrape_playlist_tracks(playlist_url):
         ).strip()
         content = album.get("tracksV2") or album.get("tracks") or {}
         content_items = content.get("items", [])
-        tracks = [t for item in content_items if (t := _parse_album_item(item, fallback_artist=owner))]
         name = album.get("name", "Unknown Album")
+        year = _album_year(album)
+        tracks = [
+            t for idx, item in enumerate(content_items, 1)
+            if (t := _parse_album_item(item, fallback_artist=owner, album_name=name, album_year=year, track_number=idx))
+        ]
     else:
         playlist = entities.get(f"spotify:playlist:{entity_id}", {})
         content = playlist.get("content", {})
@@ -443,6 +491,7 @@ def scrape_playlist_tracks(playlist_url):
         content_items = content.get("items", [])
         tracks = [t for item in content_items if (t := _parse_item(item))]
         name = playlist.get("name", "Unknown Playlist")
+        year = ""
 
     total_tracks = content.get("totalCount", len(content_items))
     browser_errors = []
@@ -453,6 +502,14 @@ def scrape_playlist_tracks(playlist_url):
             errors=browser_errors,
         )
         if len(browser_tracks) > len(tracks):
+            if kind == "album":
+                for idx, bt in enumerate(browser_tracks, 1):
+                    if name and not bt.get("album"):
+                        bt["album"] = name
+                    if year and not bt.get("year"):
+                        bt["year"] = year
+                    if not bt.get("track_number"):
+                        bt["track_number"] = str(idx)
             tracks = browser_tracks
 
     result = {

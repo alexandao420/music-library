@@ -202,7 +202,7 @@ class Downloads:
         self._last_chooser_alt = False
         chosen = self.choose_tracks(rows, pre, title="Retry failed downloads", header=header, exact=bool(shown),
                                     extra=[("Playlist", where, 180), ("Why it failed", why, 280)],
-                                    alt_label="Retry loose")
+                                    alt_label="Download (loose)")
         if not chosen:
             return
         loose = bool(getattr(self, "_last_chooser_alt", False))

@@ -124,7 +124,11 @@ def _fetch(row, dest, stem, attempt, embed_art, strict_match, audio_format="mp3"
         if not url:
             if strict_match:
                 raise RuntimeError("no convincing YouTube match (use --loose to take the first search result)")
-            url = f"ytsearch1:{row['artist']} {row['title']}".strip()
+            entries = resolver.search_youtube(row, n=3, ydl_opts=cookie_opts)
+            if entries:
+                url = resolver.entry_url(entries[0])
+            if not url:
+                url = f"ytsearch1:{row['artist']} {row['title']}".strip()
     fmt = (audio_format or "mp3").strip().lower()
     if fmt not in VALID_FORMATS:
         fmt = "mp3"
@@ -137,6 +141,7 @@ def _fetch(row, dest, stem, attempt, embed_art, strict_match, audio_format="mp3"
         "outtmpl": str(dest / f"{stem}.%(ext)s"),
         "quiet": True, "noprogress": True, "no_warnings": True,
         "noplaylist": True,
+        "ignoreerrors": False,
         "retries": 3,
         "fragment_retries": 3,
         "extractor_retries": 3,

@@ -261,19 +261,25 @@ class Library:
             raise
 
     # --- tracks -----------------------------------------------------------
-    def upsert_track(self, artist, title, url=None, local_path=None, duration=None) -> int:
+    def upsert_track(self, artist, title, url=None, local_path=None, duration=None,
+                     album=None, year=None, genre=None, track_number=None) -> int:
         """Insert or merge by normalised key; returns track id."""
         title = (title or "").strip()
         artist = (artist or "").strip()
         if not title:
             raise ValueError("title required")
+        album = (str(album).strip() or None) if album is not None else None
+        year = (str(year).strip() or None) if year is not None else None
+        genre = (str(genre).strip() or None) if genre is not None else None
+        track_number = (str(track_number).strip() or None) if track_number is not None else None
         key = track_key(artist, title)
         tid = self.track_id_for_key(key)
         col = _url_column(url)
         if tid is None:
             cur = self.conn.execute(
-                "INSERT INTO tracks(artist,title,key,local_path,duration,added_at) VALUES(?,?,?,?,?,?)",
-                (artist, title, key, local_path, duration, time.time()),
+                "INSERT INTO tracks(artist,title,key,local_path,duration,added_at,album,year,genre,track_number) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (artist, title, key, local_path, duration, time.time(), album, year, genre, track_number),
             )
             tid = cur.lastrowid
         else:
@@ -282,6 +288,10 @@ class Library:
             if duration:  # a real file's length beats an online estimate; otherwise only fill gaps
                 sql = "UPDATE tracks SET duration=? WHERE id=?" if local_path else                       "UPDATE tracks SET duration=COALESCE(duration,?) WHERE id=?"
                 self.conn.execute(sql, (duration, tid))
+            for mcol, mval in (("album", album), ("year", year), ("genre", genre), ("track_number", track_number)):
+                if mval:
+                    self.conn.execute(f"UPDATE tracks SET {mcol}=COALESCE(NULLIF({mcol}, ''), ?) WHERE id=?",
+                                      (mval, tid))
         if col:
             self.conn.execute(f"UPDATE tracks SET {col}=COALESCE({col}, ?) WHERE id=?", (url, tid))
         return tid
@@ -325,7 +335,14 @@ class Library:
             for t in tracks:
                 if not t.get("title"):
                     continue
-                tid = self.upsert_track(t.get("artist", ""), t["title"], t.get("url"), duration=t.get("duration"))
+                tid = self.upsert_track(
+                    t.get("artist", ""), t["title"], t.get("url"),
+                    duration=t.get("duration"),
+                    album=t.get("album"),
+                    year=t.get("year"),
+                    genre=t.get("genre"),
+                    track_number=t.get("track_number"),
+                )
                 self.link(pid, tid)
                 n += 1
         return n

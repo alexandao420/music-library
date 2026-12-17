@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 # Provide minimal stubs when running headless without Tcl/Tk or rapidfuzz.
-if importlib.util.find_spec("tkinter") is None and "tkinter" not in sys.modules:
+if "tkinter" not in sys.modules and importlib.util.find_spec("tkinter") is None:
     tk_stub = types.ModuleType("tkinter")
     tk_stub.TclError = Exception
     tk_stub.StringVar = lambda *a, **kw: None
@@ -21,10 +21,11 @@ if importlib.util.find_spec("tkinter") is None and "tkinter" not in sys.modules:
     sys.modules["tkinter.filedialog"] = fd_stub
     sys.modules["tkinter.messagebox"] = mb_stub
 
-if importlib.util.find_spec("rapidfuzz") is None and "rapidfuzz" not in sys.modules:
+if "rapidfuzz" not in sys.modules and importlib.util.find_spec("rapidfuzz") is None:
     rf_stub = types.ModuleType("rapidfuzz")
     fuzz_stub = types.ModuleType("rapidfuzz.fuzz")
     fuzz_stub.token_set_ratio = lambda a, b, **kw: 0
+    fuzz_stub.token_sort_ratio = lambda a, b, **kw: 0
     fuzz_stub.ratio = lambda a, b, **kw: 0
     rf_stub.fuzz = fuzz_stub
     sys.modules["rapidfuzz"] = rf_stub
@@ -88,7 +89,7 @@ class TestRetryLooseUI(unittest.TestCase):
              mock.patch("musiclib.ui.downloads.dl.failure_reason", return_value="no YouTube video matched well enough"), \
              mock.patch("musiclib.ui.downloads.dl.retry_failed", return_value=(1, [], 0)) as m_retry:
             app.retry_failed()
-            self.assertEqual(app.chooser_kwargs.get("alt_label"), "Retry loose")
+            self.assertEqual(app.chooser_kwargs.get("alt_label"), "Download (loose)")
             self.assertFalse(app.confirm_kwargs["loose"])
             title, fn, cancellable = app.bg_calls[0]
             self.assertEqual(title, "Retrying downloads")
