@@ -1,7 +1,13 @@
 """Write artist/title tags (and read cover art) so files look right in any player."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import time
 
 from .normalize import norm
+from .scan_config import get_scan_workers
+
+_SCAN_CHUNK = 256
+_PARALLEL_THRESHOLD = 32
 
 
 def write_tags(path, artist, title, overwrite=False):
@@ -30,7 +36,8 @@ def write_tags(path, artist, title, overwrite=False):
     for field, value in (("artist", artist), ("title", title)):
         if not value:
             continue
-        cur = str((f.get(field) or [""])[0] or "")
+        raw = (f.get(field) or [""])[0]
+        cur = "" if raw is None else str(raw)
         if overwrite or not cur.strip():
             if cur != value:
                 f[field] = value
@@ -40,35 +47,123 @@ def write_tags(path, artist, title, overwrite=False):
     return written
 
 
-def tag_library(lib, playlist=None, overwrite=False, apply=False, progress=None, on_count=None, cancel=None):
-    """Compare each local file's tags with the library. Returns (to_change, changed) lists of
-    (track row, fields). With apply=False nothing is written (preview)."""
+def _check_track_tags(r, overwrite=False):
+    """Return (row, fields_to_write) if the file needs artist/title tags, else None."""
     import mutagen
 
-    todo = []
-    for r in lib.tracks(playlist=playlist, local=True):
-        p = Path(r["local_path"])
-        if not p.exists():
-            continue
-        try:
-            f = mutagen.File(str(p), easy=True)
-        except Exception:
-            continue
-        if f is None:
-            continue
-        cur_a = str((f.get("artist") or [""])[0] or "").strip() if f.tags is not None else ""
-        cur_t = str((f.get("title") or [""])[0] or "").strip() if f.tags is not None else ""
-        fields = []
-        if r["artist"] and (not cur_a or (overwrite and norm(cur_a) != norm(r["artist"]))):
-            fields.append("artist")
-        if r["title"] and (not cur_t or (overwrite and norm(cur_t) != norm(r["title"]))):
-            fields.append("title")
-        if fields:
-            todo.append((r, fields))
+    lp = r["local_path"]
+    if not lp:
+        return None
+    p = Path(lp)
+    if not p.exists():
+        return None
+    try:
+        f = mutagen.File(str(p), easy=True)
+    except Exception:
+        return None
+    if f is None:
+        return None
+    raw_a = (f.get("artist") or [""])[0] if f.tags is not None else ""
+    raw_t = (f.get("title") or [""])[0] if f.tags is not None else ""
+    cur_a = "" if raw_a is None else str(raw_a).strip()
+    cur_t = "" if raw_t is None else str(raw_t).strip()
+    fields = []
+    if r["artist"] and (not cur_a or (overwrite and norm(cur_a) != norm(r["artist"]))):
+        fields.append("artist")
+    if r["title"] and (not cur_t or (overwrite and norm(cur_t) != norm(r["title"]))):
+        fields.append("title")
+    return (r, fields) if fields else None
+
+
+def _row_id(r):
+    try:
+        return r["id"]
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def _wait_if_paused(pause, cancel) -> bool:
+    """Sleep while paused. Return False if cancelled."""
+    while pause is not None and pause.is_set():
+        if cancel is not None and cancel.is_set():
+            return False
+        time.sleep(0.05)
+    return not (cancel is not None and cancel.is_set())
+
+
+def tag_library(
+    lib,
+    playlist=None,
+    overwrite=False,
+    apply=False,
+    progress=None,
+    on_count=None,
+    cancel=None,
+    pause=None,
+    rows=None,
+    todo=None,
+    workers=None,
+    skip_ids=None,
+    on_checked=None,
+):
+    """Compare each local file's tags with the library. Returns (to_change, changed) lists of
+    (track row, fields). With apply=False nothing is written (preview).
+
+    Pass ``rows`` to restrict the scan to specific tracks, ``skip_ids`` to resume from previous
+    checks, or ``todo`` to skip scanning and apply a previously computed list directly.
+    """
+    cancelled = False
+    if workers is None:
+        workers = get_scan_workers(lib)
+    if todo is None:
+        source = list(rows) if rows is not None else list(lib.tracks(playlist=playlist, local=True))
+        source = [r for r in source if r["local_path"]]
+        if skip_ids:
+            skip = {int(x) for x in skip_ids}
+            source = [r for r in source if (_row_id(r) is None or int(_row_id(r)) not in skip)]
+        total = len(source)
+        todo = []
+
+        def _record_result(done_n, row, res):
+            if res is not None:
+                todo.append(res)
+            elif on_checked is not None:
+                rid = _row_id(row)
+                if rid is not None:
+                    on_checked(int(rid))
+            if on_count:
+                on_count(done_n, total)
+
+        if workers > 1 and total >= _PARALLEL_THRESHOLD:
+            done = 0
+            with ThreadPoolExecutor(max_workers=min(int(workers), 8)) as ex:
+                for start in range(0, total, _SCAN_CHUNK):
+                    if not _wait_if_paused(pause, cancel):
+                        cancelled = True
+                        break
+                    chunk = source[start:start + _SCAN_CHUNK]
+                    for row, res in zip(chunk, ex.map(lambda r: _check_track_tags(r, overwrite), chunk)):
+                        done += 1
+                        _record_result(done, row, res)
+                        if not _wait_if_paused(pause, cancel):
+                            cancelled = True
+                            break
+                    if cancelled:
+                        break
+        else:
+            for n, r in enumerate(source):
+                if not _wait_if_paused(pause, cancel):
+                    cancelled = True
+                    break
+                res = _check_track_tags(r, overwrite)
+                _record_result(n + 1, r, res)
+    else:
+        todo = list(todo)
+
     changed = []
-    if apply:
-        for n, (r, fields) in enumerate(todo):
-            if cancel is not None and cancel.is_set():
+    if apply and not cancelled:
+        for n, (r, _fields) in enumerate(todo):
+            if not _wait_if_paused(pause, cancel):
                 break
             if on_count:
                 on_count(n, len(todo))
@@ -80,6 +175,10 @@ def tag_library(lib, playlist=None, overwrite=False, apply=False, progress=None,
                 continue
             if done:
                 changed.append((r, done))
+                if on_checked is not None:
+                    rid = _row_id(r)
+                    if rid is not None:
+                        on_checked(int(rid))
                 if progress:
                     progress(f"[tagged] {r['artist']} - {r['title']}")
     return todo, changed

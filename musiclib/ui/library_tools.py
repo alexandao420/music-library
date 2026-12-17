@@ -502,17 +502,110 @@ class LibraryTools:
 
     def tag_files(self):
         pl = self._playlist_arg()
-        self.run_bg("Checking tags", lambda lib, log: len(tags.tag_library(lib, pl)[0]),
-                    on_done=lambda n: self._tag_confirm(n, pl))
+        sel_local = [r for r in self._selected_rows() if r["local_path"]]
+        rows = None
+        label = "Checking tags"
+        if sel_local:
+            scope = f"playlist '{pl}'" if pl else "library"
+            choice = messagebox.askyesnocancel(
+                "Write tags",
+                f"Check only the {len(sel_local)} selected track(s)?\n\n"
+                f"Yes = Selected ({len(sel_local)})\n"
+                f"No = Entire {scope}\n"
+                f"Cancel = Abort",
+            )
+            if choice is None:
+                return
+            if choice:
+                rows = sel_local
+                label = f"Checking tags ({len(sel_local)})"
 
-    def _tag_confirm(self, n, pl):
-        if not n:
-            return messagebox.showinfo("Tags", "All local files already have artist and title tags.")
-        if messagebox.askyesno("Write tags", f"{n} file(s) have an empty artist/title tag.\n"
+        skip_ids = None
+        if rows is None:
+            seen = tool_history.seen_ids(self.lib, "write_tags")
+            if seen:
+                skip_ids = seen
+                all_local = {int(r["id"]) for r in self.lib.tracks(playlist=pl, local=True)}
+                pending = len(all_local - seen)
+                if pending == 0:
+                    if not messagebox.askyesno(
+                        "Write tags",
+                        f"All {len(all_local)} local file(s) were already checked.\n\n"
+                        "Re-scan all of them anyway?",
+                    ):
+                        return
+                    skip_ids = None
+
+        def scan(lib, job):
+            buf = []
+
+            def flush():
+                if buf:
+                    tool_history.mark_many(lib, "write_tags", buf)
+                    buf.clear()
+
+            def on_checked(tid):
+                buf.append(tid)
+                if len(buf) >= 50:
+                    flush()
+
+            try:
+                todo, _ = tags.tag_library(
+                    lib,
+                    pl,
+                    rows=rows,
+                    skip_ids=skip_ids,
+                    on_checked=on_checked,
+                    on_count=job.count,
+                    cancel=job.cancel,
+                    pause=job.pause,
+                )
+            finally:
+                flush()
+            return todo, job.cancel.is_set()
+
+        self.run_bg(label, scan, on_done=lambda res: self._tag_confirm(res, pl), cancellable=True)
+
+    def _tag_confirm(self, result, pl):
+        todo, cancelled = result
+        if cancelled:
+            self.status.set(f"Tag check cancelled ({len(todo)} file(s) found so far; progress saved).")
+            return
+        if not todo:
+            return messagebox.showinfo("Tags", "All checked local files already have artist and title tags.")
+        if messagebox.askyesno("Write tags", f"{len(todo)} file(s) have an empty artist/title tag.\n"
                                              "Fill them in from the library (existing tags are kept)?"):
-            self.run_bg("Writing tags", lambda lib, job: "Tagged %d file(s)." % len(
-                tags.tag_library(lib, pl, apply=True, progress=job, on_count=job.count, cancel=job.cancel)[1]),
-                cancellable=True)
+            def apply_work(lib, job):
+                buf = []
+
+                def flush():
+                    if buf:
+                        tool_history.mark_many(lib, "write_tags", buf)
+                        buf.clear()
+
+                def on_checked(tid):
+                    buf.append(tid)
+                    if len(buf) >= 50:
+                        flush()
+
+                try:
+                    _, changed = tags.tag_library(
+                        lib,
+                        pl,
+                        apply=True,
+                        todo=todo,
+                        progress=job,
+                        on_count=job.count,
+                        cancel=job.cancel,
+                        pause=job.pause,
+                        on_checked=on_checked,
+                    )
+                finally:
+                    flush()
+                return "Tagged %d file(s)." % len(changed)
+
+            self.run_bg("Writing tags", apply_work, cancellable=True)
+
     def scan_performance(self):
         from .scan_perf_dialog import open_scan_perf_dialog
         open_scan_perf_dialog(self)

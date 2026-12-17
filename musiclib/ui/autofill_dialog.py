@@ -428,8 +428,7 @@ class AutofillDialog:
 
             def on_checked(tid):
                 checked_buf.append(tid)
-                if len(checked_buf) >= 10:
-                    flush()
+                flush()
 
             def progress(msg):
                 self._last_msg = str(msg)
