@@ -2,6 +2,8 @@
 
 `rank_candidates` is pure (testable offline); `find_best_url` does the yt-dlp search.
 """
+import re
+
 from rapidfuzz import fuzz
 
 from .normalize import norm
@@ -78,20 +80,46 @@ def entry_url(entry):
     return url
 
 
-def search_youtube(row, n=8, ydl_opts=None):
+_NOISE_BRACKETS = re.compile(r"\s*[\(\[][^\)\]]*(?:remaster|official|video|audio|lyric|hd|4k|version|edit|feat\.?|ft\.?|ao vivo|live|bonus|explicit)[^\)\]]*[\)\]]", re.IGNORECASE)
+_FEAT_TAIL = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
+
+
+def clean_query(artist: str, title: str) -> str:
+    """Strip common release/video noise from artist + title for a broader fallback search."""
+    t = _NOISE_BRACKETS.sub("", str(title or ""))
+    t = _FEAT_TAIL.sub("", t).strip(" -–—")
+    a = _FEAT_TAIL.sub("", str(artist or "")).strip(" -–—")
+    return " ".join(f"{a} {t}".split())
+
+
+def search_youtube(row, n=8, ydl_opts=None, *, query_override=None):
     """Top n search results (flat, no download)."""
     import yt_dlp
 
     opts = {"extract_flat": True, "quiet": True, "skip_download": True, "no_warnings": True,
             "ignoreerrors": True}
     opts.update(ydl_opts or {})
-    query = f"{row['artist']} {row['title']}".strip()
+    query = (query_override if query_override is not None else f"{row['artist']} {row['title']}").strip()
+    if not query:
+        return []
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"ytsearch{n}:{query}", download=False) or {}
     return [e for e in (info.get("entries") or []) if e]
 
 
 def find_best_url(row, n=8, ydl_opts=None):
-    """URL of the best-matching video, or None when nothing is convincing."""
+    """URL of the best-matching video, or None when nothing is convincing.
+
+    Tries the exact artist/title query first; if nothing clears MIN_SCORE, retries once
+    with a noise-cleaned query and slightly more candidates.
+    """
+    raw_query = " ".join(f"{row['artist'] or ''} {row['title'] or ''}".split())
     best = best_candidate(row, search_youtube(row, n, ydl_opts))
-    return entry_url(best) if best else None
+    if best:
+        return entry_url(best)
+    cleaned = clean_query(row["artist"], row["title"])
+    if cleaned and cleaned.lower() != raw_query.lower():
+        best = best_candidate(row, search_youtube(row, max(n, 12), ydl_opts, query_override=cleaned))
+        if best:
+            return entry_url(best)
+    return None

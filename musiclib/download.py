@@ -18,9 +18,25 @@ _COOKIE_PROBLEM_MARKERS = ("dpapi", "sign in to confirm", "not a bot", "cookies"
                            "http error 403", "forbidden")
 
 
+_DEAD_VIDEO_MARKERS = (
+    "private video",
+    "video unavailable",
+    "not available",
+    "has been removed",
+    "terminated",
+    "confirm your age",
+    "age-restricted",
+)
+
+
 def is_cookie_problem(message) -> bool:
     m = str(message).lower()
     return any(k in m for k in _COOKIE_PROBLEM_MARKERS)
+
+
+def _is_dead_video_error(message) -> bool:
+    m = str(message).lower()
+    return any(k in m for k in _DEAD_VIDEO_MARKERS)
 
 
 def _firefox_available() -> bool:
@@ -141,20 +157,37 @@ def _fetch(row, dest, stem, attempt, embed_art, strict_match, audio_format="mp3"
     except Exception as exc:
         msg = str(exc).lower()
         if "requested format is not available" in msg:
-            fallback_opts = dict(opts, format="best/ba/b")
-            try:
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl:
-                    ydl.download([url])
-                return
-            except Exception as exc2:
-                # If the saved YouTube URL itself has no playable formats, try searching for another upload
-                if row["youtube_url"]:
-                    alt_url = resolver.find_best_url(row, ydl_opts=cookie_opts)
-                    if alt_url and alt_url != url:
-                        with yt_dlp.YoutubeDL(opts) as ydl:
+            fallbacks = (
+                {"format": "best/ba/b"},
+                {"format": "bestaudio/best", "extractor_args": {"youtube": {"player_client": ["android_vr", "android", "ios", "tv"]}}},
+                {"format": "best/ba/b", "extractor_args": {"youtube": {"player_client": ["web_safari", "mweb", "default"]}}},
+            )
+            last_exc = exc
+            for extra in fallbacks:
+                fb_opts = dict(opts, **extra)
+                try:
+                    with yt_dlp.YoutubeDL(fb_opts) as ydl:
+                        ydl.download([url])
+                    return
+                except Exception as exc2:
+                    last_exc = exc2
+            if row["youtube_url"]:
+                alt_url = resolver.find_best_url(row, ydl_opts=cookie_opts)
+                if alt_url and alt_url != url:
+                    fb_opts = dict(opts, format="bestaudio/best", extractor_args={"youtube": {"player_client": ["android_vr", "android", "ios", "tv"]}})
+                    try:
+                        with yt_dlp.YoutubeDL(fb_opts) as ydl:
                             ydl.download([alt_url])
                         return
-                raise exc2
+                    except Exception as exc3:
+                        last_exc = exc3
+            raise last_exc
+        if row["youtube_url"] and _is_dead_video_error(msg):
+            alt_url = resolver.find_best_url(row, ydl_opts=cookie_opts)
+            if alt_url and alt_url != url:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    ydl.download([alt_url])
+                return
         raise
 
 
