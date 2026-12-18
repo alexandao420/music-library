@@ -101,6 +101,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         self._restore_session()
         self._update_preview()
         self.protocol("WM_DELETE_WINDOW", self._on_window_close)
+        self.bind("<Control-q>", lambda _e: self._close())
+        self.bind("<Control-Q>", lambda _e: self._close())
         self.bind("<Configure>", self._window_changed, add="+")
         self.bind("<FocusIn>", self._check_files_soon, add="+")  # back from Explorer: were files deleted?
         self.after(1500, self._check_files_soon)
@@ -159,6 +161,8 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
                             takefocus=False, command=self._show_view).pack(side="left")
         ttk.Button(switch, text="Search...", style="Side.TButton", takefocus=False,
                    command=self.open_search_dialog).pack(side="left", padx=(8, 0))
+        ttk.Button(row, text="Quit", style="Side.TButton", takefocus=False,
+                   command=self._close).pack(side="right", padx=(10, 0))
         self._songs_bar = top = ttk.Frame(row)
         ttk.Label(top, text="Playlist", style="Dim.TLabel").pack(side="left")
         self.playlist = tk.StringVar(value="(all)")
@@ -292,7 +296,7 @@ class App(Desktop, SidePanel, DragDrop, MainArea, Playlists, Playing, Sharing, T
         m.add_command(label="Export .m3u...", command=self.export_m3u)
         m.add_command(label="Export .m3u8 (relative paths)...", command=self.export_m3u8)
         m.add_separator()
-        m.add_command(label="Quit", command=self._close)
+        m.add_command(label="Quit", accelerator="Ctrl+Q", command=self._close)
         m = menu("Playlists")
         m.add_command(label="New playlist...", command=self.new_playlist)
         self.add_menu = self._new_menu(postcommand=self._fill_add_menu)
