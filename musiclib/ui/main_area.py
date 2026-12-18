@@ -168,10 +168,31 @@ class MainArea:
         return rows
 
     def _search_filter(self, rows):
-        """The rows whose artist, title, playlists or owners hold every word of the search, in any order, case and
-        accents ignored ("legiao tempo" finds Legião Urbana - Tempo Perdido)."""
-        words = search_words(self.search.get())
-        return [r for r in rows if has_words(self._hay_of(r), words)] if words else rows
+        """The rows matching search terms (case/accent-insensitive), `-term` exclusions, and artist filters
+        (`-noartist` / `has:artist` to skip songs without an artist, `noartist` / `missing:artist` to show only them)."""
+        raw_words = search_words(self.search.get())
+        if not raw_words:
+            return rows
+        require_artist = False
+        require_no_artist = False
+        words = []
+        for w in raw_words:
+            if w in ("-noartist", "has:artist"):
+                require_artist = True
+            elif w in ("noartist", "missing:artist"):
+                require_no_artist = True
+            else:
+                words.append(w)
+        if require_artist and require_no_artist:
+            return []
+        out = rows
+        if require_artist:
+            out = [r for r in out if (r["artist"] or "").strip()]
+        elif require_no_artist:
+            out = [r for r in out if not (r["artist"] or "").strip()]
+        if words:
+            out = [r for r in out if has_words(self._hay_of(r), words)]
+        return out
 
     def _hay_of(self, r):
         h = self._hay.get(r["id"])

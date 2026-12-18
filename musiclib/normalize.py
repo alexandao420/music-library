@@ -33,7 +33,14 @@ def search_words(text: str) -> list:
 
 
 def has_words(folded: str, words) -> bool:
-    return all(w in folded for w in words)
+    """Return True when `folded` contains every positive token and none of the `-term` exclusions."""
+    for w in words:
+        if w.startswith("-") and len(w) > 1:
+            if w[1:] in folded:
+                return False
+        elif w not in folded:
+            return False
+    return True
 
 
 _COLLISION_SUFFIX = re.compile(r"\s*\[(?:alt\s+)?\d+\]\s*$", re.IGNORECASE)
