@@ -42,16 +42,51 @@ def _ensure_table(lib) -> None:
         lib.conn.execute("ALTER TABLE tool_runs ADD COLUMN first_ts REAL NOT NULL DEFAULT 0")
 
 
+def _has_tracks(lib) -> bool:
+    """Return True when the tracks table exists and contains at least one row."""
+    try:
+        return lib.conn.execute("SELECT 1 FROM tracks LIMIT 1").fetchone() is not None
+    except Exception:
+        return False
+
+
+def prune_orphans(lib) -> int:
+    """Delete tool_runs and tool_run_log entries whose track_id no longer exists in tracks."""
+    _ensure_table(lib)
+    if not _has_tracks(lib):
+        return 0
+    with lib.tx():
+        cur = lib.conn.execute(
+            "DELETE FROM tool_runs WHERE track_id NOT IN (SELECT id FROM tracks)"
+        )
+        lib.conn.execute(
+            "DELETE FROM tool_run_log WHERE track_id NOT IN (SELECT id FROM tracks)"
+        )
+    return int(cur.rowcount or 0)
+
+
 def seen_ids(lib, tool: str) -> set[int]:
     _ensure_table(lib)
-    rows = lib.conn.execute("SELECT track_id FROM tool_runs WHERE tool=?", (tool,)).fetchall()
+    if _has_tracks(lib):
+        rows = lib.conn.execute(
+            "SELECT track_id FROM tool_runs WHERE tool=? AND track_id IN (SELECT id FROM tracks)",
+            (tool,),
+        ).fetchall()
+    else:
+        rows = lib.conn.execute("SELECT track_id FROM tool_runs WHERE tool=?", (tool,)).fetchall()
     return {int(r[0]) for r in rows}
 
 
 def status_map(lib, tool: str) -> dict[int, str]:
-    """Return {track_id: status} for all tracks recorded under *tool*."""
+    """Return {track_id: status} for all live tracks recorded under *tool*."""
     _ensure_table(lib)
-    rows = lib.conn.execute("SELECT track_id, status FROM tool_runs WHERE tool=?", (tool,)).fetchall()
+    if _has_tracks(lib):
+        rows = lib.conn.execute(
+            "SELECT track_id, status FROM tool_runs WHERE tool=? AND track_id IN (SELECT id FROM tracks)",
+            (tool,),
+        ).fetchall()
+    else:
+        rows = lib.conn.execute("SELECT track_id, status FROM tool_runs WHERE tool=?", (tool,)).fetchall()
     return {int(r[0]): str(r[1] or "done") for r in rows}
 
 
@@ -62,7 +97,13 @@ def verified_ids(lib, tool: str) -> set[int]:
 
 def count_seen(lib, tool: str) -> int:
     _ensure_table(lib)
-    row = lib.conn.execute("SELECT COUNT(*) FROM tool_runs WHERE tool=?", (tool,)).fetchone()
+    if _has_tracks(lib):
+        row = lib.conn.execute(
+            "SELECT COUNT(*) FROM tool_runs WHERE tool=? AND track_id IN (SELECT id FROM tracks)",
+            (tool,),
+        ).fetchone()
+    else:
+        row = lib.conn.execute("SELECT COUNT(*) FROM tool_runs WHERE tool=?", (tool,)).fetchone()
     return int(row[0]) if row else 0
 
 
@@ -184,7 +225,7 @@ def unmark_many(lib, tool: str, track_ids: list[int]) -> int:
 
 
 def clear_history(lib, tool: str) -> int:
-    _ensure_table(lib)
+    prune_orphans(lib)
     with lib.tx():
         cur = lib.conn.execute("DELETE FROM tool_runs WHERE tool=?", (tool,))
     return int(cur.rowcount or 0)

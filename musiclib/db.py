@@ -621,6 +621,11 @@ class Library:
             self.conn.execute("UPDATE track_aliases SET track_id=? WHERE track_id=?", (keep_id, drop_id))
             self.conn.execute("INSERT OR REPLACE INTO track_aliases(key,track_id) VALUES(?,?)", (d["key"], keep_id))
             self.conn.execute("DELETE FROM tracks WHERE id=?", (drop_id,))  # cascades its links
+            for _tbl in ("tool_runs", "tool_run_log"):
+                try:
+                    self.conn.execute(f"DELETE FROM {_tbl} WHERE track_id=?", (drop_id,))
+                except sqlite3.OperationalError:
+                    pass
 
             for col in ("spotify_url", "youtube_url", "local_path", "duration", "fingerprint"):
                 if col in cols and k[col] is None and d[col] is not None:
