@@ -168,10 +168,10 @@ def open_tag_editor(app, rows):
         if not updates and not cover_state["changed"]:
             return win.destroy()
 
-        merge_on_conflict = False
+        # Edit Tags never merges tracks; colliding names are always saved separately as '[Alt N]'.
+        finder = getattr(app.lib, "find_metadata_conflict", None)
         if "artist" in updates or "title" in updates:
             conflicts = []
-            finder = getattr(app.lib, "find_metadata_conflict", None)
             for r in rows:
                 if finder is not None:
                     c = finder(r["id"], updates)
@@ -180,79 +180,34 @@ def open_tag_editor(app, rows):
                     nt = updates.get("title", r["title"] or "").strip()
                     c = (
                         app.lib.conn.execute(
-                            "SELECT id, artist, title, local_path, spotify_url, youtube_url FROM tracks WHERE key=? AND id<>?",
+                            "SELECT id FROM tracks WHERE key=? AND id<>?",
                             (track_key(na, nt), r["id"]),
                         ).fetchone()
                         if nt
                         else None
                     )
                 if c is not None:
-                    conflicts.append((r, c))
+                    conflicts.append(r)
             if conflicts:
                 if len(rows) == 1:
-                    r0, c0 = conflicts[0]
-                    new_artist = updates.get("artist", r0["artist"] or "")
-                    new_title = updates.get("title", r0["title"] or "")
-                    sim = None
-                    if not c0["local_path"] or files.file_gone(c0["local_path"]):
-                        audio_line = "Audio comparison: Existing track has no local file (playlist-only)."
-                    elif not r0["local_path"] or not Path(r0["local_path"]).exists():
-                        audio_line = "Audio comparison: Current track has no local file."
-                    else:
-                        audio_line = "Audio comparison: Could not compare audio files."
-                        try:
-                            verdict, sim, _fa, _fb = files.compare_audio_files(
-                                c0["local_path"], r0["local_path"],
-                                fp_a=c0["fingerprint"] if "fingerprint" in c0.keys() else None,
-                                dur_a=c0["duration"] if "duration" in c0.keys() else None,
-                                dur_b=r0["duration"] if "duration" in r0.keys() else None,
-                                threshold=0.90,
-                            )
-                            if verdict == "same":
-                                pct = f" ({sim:.0%} match)" if sim is not None else " (identical file)"
-                                audio_line = f"Audio comparison: SAME AUDIO{pct}."
-                            elif sim is not None:
-                                audio_line = f"Audio comparison: DIFFERENT AUDIO ({sim:.0%} match)."
-                            else:
-                                audio_line = "Audio comparison: UNVERIFIED (fpcalc unavailable — treated as different)."
-                        except Exception as exc:
-                            _logger.debug("Audio comparison failed in tag_editor", exc_info=True)
-                            audio_line = f"Audio comparison failed ({exc})."
-                    can_offer_merge = sim is not None and sim > 0.90
-                    if can_offer_merge:
-                        existing_name = Path(c0["local_path"]).name if c0["local_path"] else "no file"
-                        choice = messagebox.askyesnocancel(
-                            "Duplicate track",
-                            f"'{new_artist} - {new_title}' already exists in your library.\n"
-                            f"Existing file: {existing_name}\n"
-                            f"{audio_line}\n\n"
-                            "Yes: Merge into the existing track\n"
-                            "No (default): Save separately as '[Alt N]'\n"
-                            "Cancel: Go back and edit the title",
-                            default="no",
-                            parent=win,
-                        )
-                        if choice is None:
-                            return
-                        if choice:
-                            merge_on_conflict = True
-                        else:
-                            updates["title"] = files.next_alt_title(app.lib, new_artist, new_title)
-                    else:
-                        alt_title = files.next_alt_title(app.lib, new_artist, new_title)
-                        updates["title"] = alt_title
-                        if hasattr(app, "status"):
-                            app.status.set(
-                                f"Saved separately as '{alt_title}' (audio similarity <= 90% — merge disabled)."
-                            )
+                    r0 = conflicts[0]
+                    na = updates.get("artist", r0["artist"] or "").strip()
+                    nt = updates.get("title", r0["title"] or "").strip()
+                    alt_title = files.next_alt_title(app.lib, na, nt)
+                    prompt = (
+                        f"'{na} - {nt}' already exists in your library.\n\n"
+                        "Edit Tags does not merge tracks.\n"
+                        f"Save this track separately as '{alt_title}'?"
+                    )
                 else:
                     prompt = (
                         f"{len(conflicts)} track(s) already exist in your library under the new artist/title.\n\n"
-                        "Do you want to merge the colliding tracks into the existing ones?"
+                        "Edit Tags does not merge tracks.\n"
+                        "Each conflicting track will be saved separately as '[Alt N]'.\n\n"
+                        "Continue?"
                     )
-                    if not messagebox.askyesno("Duplicate track", prompt, parent=win):
-                        return
-                    merge_on_conflict = True
+                if not messagebox.askokcancel("Name already exists", prompt, parent=win):
+                    return
 
         paths_to_release = {r["local_path"] for r in local_rows if r["local_path"]}
         if paths_to_release:
@@ -260,22 +215,43 @@ def open_tag_editor(app, rows):
 
         def work(lib, job):
             saved_files = 0
+            kept_separate = 0
+            row_finder = getattr(lib, "find_metadata_conflict", None)
             for idx, r in enumerate(rows):
                 job.count(idx, len(rows))
-                lib.update_track_metadata(r["id"], updates, merge_on_conflict=merge_on_conflict)
+                row_updates = dict(updates)
+                if "artist" in row_updates or "title" in row_updates:
+                    na = row_updates.get("artist", r["artist"] or "").strip()
+                    nt = row_updates.get("title", r["title"] or "").strip()
+                    if row_finder is not None:
+                        conflict = row_finder(r["id"], row_updates)
+                    else:
+                        conflict = (
+                            lib.conn.execute(
+                                "SELECT id FROM tracks WHERE key=? AND id<>?",
+                                (track_key(na, nt), r["id"]),
+                            ).fetchone()
+                            if nt
+                            else None
+                        )
+                    if conflict is not None and nt:
+                        row_updates["title"] = files.next_alt_title(lib, na, nt)
+                        kept_separate += 1
+                lib.update_track_metadata(r["id"], row_updates, merge_on_conflict=False)
                 lp = r["local_path"]
                 if lp and Path(lp).exists():
                     try:
                         tags.write_full_tags(
                             lp,
-                            updates,
+                            row_updates,
                             cover_bytes=cover_state["bytes"] if cover_state["changed"] else None,
                             cover_mime=cover_state["mime"],
                         )
                         saved_files += 1
                     except Exception as exc:
                         job(f"[tag error] {lp}: {exc}")
-            return f"Updated {len(rows)} track(s) ({saved_files} local file(s) written)."
+            sep_note = f", {kept_separate} kept separate as '[Alt N]'" if kept_separate else ""
+            return f"Updated {len(rows)} track(s) ({saved_files} local file(s) written{sep_note})."
 
         win.destroy()
         app.run_bg(
