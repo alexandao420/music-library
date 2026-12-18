@@ -4,7 +4,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from .. import files, log, tags
+from .. import files, log, tags, tool_history
 from ..normalize import track_key
 
 _logger = log.get_logger(__name__)
@@ -216,6 +216,7 @@ def open_tag_editor(app, rows):
         def work(lib, job):
             saved_files = 0
             kept_separate = 0
+            unchecked_ids = []
             row_finder = getattr(lib, "find_metadata_conflict", None)
             for idx, r in enumerate(rows):
                 job.count(idx, len(rows))
@@ -237,7 +238,13 @@ def open_tag_editor(app, rows):
                     if conflict is not None and nt:
                         row_updates["title"] = files.next_alt_title(lib, na, nt)
                         kept_separate += 1
+                changed_text = any(
+                    str(v or "").strip() != str((r[k] if k in r.keys() else "") or "").strip()
+                    for k, v in row_updates.items()
+                )
                 lib.update_track_metadata(r["id"], row_updates, merge_on_conflict=False)
+                if changed_text:
+                    unchecked_ids.append(r["id"])
                 lp = r["local_path"]
                 if lp and Path(lp).exists():
                     try:
@@ -250,8 +257,10 @@ def open_tag_editor(app, rows):
                         saved_files += 1
                     except Exception as exc:
                         job(f"[tag error] {lp}: {exc}")
+            unchecked = tool_history.unmark_many(lib, "fix_tags", unchecked_ids) if unchecked_ids else 0
             sep_note = f", {kept_separate} kept separate as '[Alt N]'" if kept_separate else ""
-            return f"Updated {len(rows)} track(s) ({saved_files} local file(s) written{sep_note})."
+            recheck_note = f", {unchecked} marked as Not checked" if unchecked else ""
+            return f"Updated {len(rows)} track(s) ({saved_files} local file(s) written{sep_note}{recheck_note})."
 
         win.destroy()
         app.run_bg(

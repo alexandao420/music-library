@@ -164,6 +164,25 @@ def mark_statuses(lib, tool: str, items: list[tuple[int, str]]) -> None:
         )
 
 
+def unmark_many(lib, tool: str, track_ids: list[int]) -> int:
+    """Remove *track_ids* from *tool*'s history so they return to 'Not checked'."""
+    ids = [int(tid) for tid in track_ids]
+    if not ids:
+        return 0
+    _ensure_table(lib)
+    removed = 0
+    with lib.tx():
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            ph = ",".join("?" for _ in chunk)
+            cur = lib.conn.execute(
+                f"DELETE FROM tool_runs WHERE tool=? AND track_id IN ({ph})",
+                (tool, *chunk),
+            )
+            removed += int(cur.rowcount or 0)
+    return removed
+
+
 def clear_history(lib, tool: str) -> int:
     _ensure_table(lib)
     with lib.tx():
