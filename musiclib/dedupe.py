@@ -1,3 +1,4 @@
+import os
 import re
 import time
 from collections import defaultdict
@@ -102,12 +103,159 @@ def find_duplicates(lib, threshold=95, *, on_progress=None, cancel=None, pause=N
     return [sorted(g, key=lambda r: r["id"]) for g in groups.values() if len(g) > 1]
 
 
+_LOSSLESS_EXTS = {".flac", ".alac", ".ape", ".wv", ".tta", ".wav", ".aiff", ".aif"}
+_COMPRESSED_LOSSLESS_EXTS = {".flac", ".alac", ".ape", ".wv", ".tta"}
+_CODEC_EFFICIENCY = {
+    ".opus": 1.6,
+    ".aac": 1.25,
+    ".m4a": 1.25,
+    ".mp4": 1.25,
+    ".ogg": 1.25,
+    ".oga": 1.25,
+}
+_QUALITY_CACHE: dict[tuple[str, int, int], tuple[int, int, int, int, int, str]] = {}
+
+
+def _file_size(path) -> int:
+    if not path:
+        return 0
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _embedded_cover_bytes(audio) -> int:
+    """Estimate embedded artwork size in bytes so large covers do not inflate audio quality ranking."""
+    total = 0
+    try:
+        pics = getattr(audio, "pictures", None)
+        if pics:
+            for p in pics:
+                data = getattr(p, "data", None)
+                if data:
+                    total += len(data)
+        tags = getattr(audio, "tags", None)
+        if tags is None:
+            return total
+        if hasattr(tags, "getall"):
+            for apic in tags.getall("APIC"):
+                data = getattr(apic, "data", None)
+                if data:
+                    total += len(data)
+        if hasattr(tags, "get"):
+            covr = tags.get("covr")
+            if covr:
+                for item in covr:
+                    total += len(bytes(item))
+    except Exception:
+        pass
+    return total
+
+
+def _fmt_khz(sr: int) -> str:
+    if not sr:
+        return ""
+    khz = sr / 1000.0
+    return f"{khz:.0f}k" if khz.is_integer() else f"{khz:.1f}k"
+
+
+def _audio_quality_info(path) -> tuple[int, int, int, int, int, str]:
+    """Return `(tier, a, b, c, audio_size, label)` for ranking duplicate copies by real audio quality.
+
+    Tier 2: lossless (bit depth, sample rate, compressed-lossless preference, audio payload size).
+    Tier 1: lossy (codec-adjusted bitrate bucket, raw bitrate, sample rate, audio payload size).
+    Tier 0: missing or unreadable.
+    """
+    if not path:
+        return (0, 0, 0, 0, 0, "")
+    p_str = str(path)
+    try:
+        st = os.stat(p_str)
+    except OSError:
+        return (0, 0, 0, 0, 0, "")
+    fsize = int(st.st_size)
+    cache_key = (p_str, fsize, int(getattr(st, "st_mtime_ns", 0)))
+    cached = _QUALITY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    ext = os.path.splitext(p_str)[1].lower()
+    ext_label = ext.lstrip(".").upper()
+    cover_bytes = 0
+    is_lossless = ext in _LOSSLESS_EXTS
+    raw_bitrate = 0
+    sample_rate = 0
+    bits_per_sample = 0
+    label = ext_label
+
+    try:
+        import mutagen
+
+        audio = mutagen.File(p_str)
+    except Exception:
+        audio = None
+
+    if audio is not None:
+        cover_bytes = _embedded_cover_bytes(audio)
+        info = getattr(audio, "info", None)
+        if info is not None:
+            info_cls = type(info).__name__.lower()
+            if any(k in info_cls for k in ("flac", "alac", "wave", "aiff", "ape", "wavpack", "tta", "lossless")):
+                is_lossless = True
+            raw_bitrate = int(getattr(info, "bitrate", 0) or 0)
+            sample_rate = int(getattr(info, "sample_rate", 0) or 0)
+            bits_per_sample = int(getattr(info, "bits_per_sample", 0) or 0)
+
+            if is_lossless:
+                codec_name = "ALAC" if "alac" in info_cls else ext_label
+                parts = []
+                if bits_per_sample:
+                    parts.append(f"{bits_per_sample}b")
+                if sample_rate:
+                    parts.append(_fmt_khz(sample_rate))
+                detail = "/".join(parts)
+                label = f"{codec_name} {detail}".strip()
+            else:
+                codec_name = "AAC" if ext in (".m4a", ".mp4") and "alac" not in info_cls else ext_label
+                kbps = f"{round(raw_bitrate / 1000)}k" if raw_bitrate else ""
+                label = f"{codec_name} {kbps}".strip()
+
+    audio_size = max(0, fsize - cover_bytes)
+    if is_lossless:
+        is_compressed = 1 if (ext in _COMPRESSED_LOSSLESS_EXTS or label.startswith("ALAC")) else 0
+        res = (2, bits_per_sample, sample_rate, is_compressed, audio_size, label)
+    elif raw_bitrate > 0:
+        eff_bitrate = raw_bitrate * _CODEC_EFFICIENCY.get(ext, 1.0)
+        res = (1, round(eff_bitrate / 8000), raw_bitrate, sample_rate, audio_size, label)
+    else:
+        res = (1 if fsize > 0 else 0, 0, 0, sample_rate, audio_size, label)
+
+    if len(_QUALITY_CACHE) > 20000:
+        _QUALITY_CACHE.clear()
+    _QUALITY_CACHE[cache_key] = res
+    return res
+
+
+def describe_audio_quality(path) -> str:
+    """Return a compact human-readable codec/quality label for *path* (e.g. 'MP3 320k', 'FLAC 16b/44.1k')."""
+    return _audio_quality_info(path)[5] if path else ""
+
+
 def _score(r):
-    return (r["local_path"] is not None, r["spotify_url"] is not None, r["youtube_url"] is not None, -r["id"])
+    lp = r["local_path"]
+    q = _audio_quality_info(lp) if lp else (0, 0, 0, 0, 0, "")
+    return (
+        lp is not None,
+        q[:5],
+        r["spotify_url"] is not None,
+        r["youtube_url"] is not None,
+        -r["id"],
+    )
 
 
 def merge_duplicates(lib, groups, preferred_keep_ids=None):
-    """Keep the richest track in each group (or an explicit preferred ID if given); returns number removed."""
+    """Keep the highest-quality local copy in each group (or an explicit preferred ID); returns number removed."""
     preferred = set(preferred_keep_ids) if preferred_keep_ids else set()
     removed = 0
     with lib.tx():

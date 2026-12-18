@@ -192,7 +192,7 @@ class AudioDupesDialog:
         self.tree.heading("track", text="Artist - Title")
         self.tree.heading("album", text="Album / Year")
         self.tree.heading("length", text="Length")
-        self.tree.heading("size", text="Size")
+        self.tree.heading("size", text="Size / Quality")
         self.tree.heading("file", text="File")
 
         self.tree.column("#0", width=110, minwidth=80, stretch=False)
@@ -200,7 +200,7 @@ class AudioDupesDialog:
         self.tree.column("track", width=310, minwidth=180, stretch=True)
         self.tree.column("album", width=190, minwidth=100, stretch=True)
         self.tree.column("length", width=64, minwidth=52, anchor="center", stretch=False)
-        self.tree.column("size", width=78, minwidth=60, anchor="e", stretch=False)
+        self.tree.column("size", width=165, minwidth=110, anchor="e", stretch=False)
         self.tree.column("file", width=220, minwidth=120, stretch=True)
 
         vsb = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
@@ -248,7 +248,11 @@ class AudioDupesDialog:
         keeper = pick_keeper_row(rows, self.preferred_keep.get(root_id))
         total_bytes = 0
         for r in rows:
-            sz, sz_txt = format_file_size(_row_get(r, "local_path"))
+            lp = _row_get(r, "local_path")
+            sz, sz_txt = format_file_size(lp)
+            q_txt = dd.describe_audio_quality(lp)
+            if q_txt:
+                sz_txt = f"{sz_txt} · {q_txt}" if sz_txt else q_txt
             total_bytes += sz
             is_keep = r["id"] == keeper["id"]
             role = "Keep" if is_keep else "Merge"
